@@ -74,7 +74,7 @@ function buildConfig() {
       .filter(Boolean)),
     // Discord Bot API
     discordBotApiUrl: getEnvOrRuntime("discordBotApiUrl", cleanEnvString(process.env.DISCORD_BOT_API_URL) || "http://localhost:3001"),
-    discordBotSecret: getEnvOrRuntime("discordBotSecret", cleanEnvString(process.env.DISCORD_BOT_SECRET) || "BareskrimBotSecret2026"),
+    discordBotSecret: getEnvOrRuntime("discordBotSecret", cleanEnvString(process.env.DISCORD_BOT_SECRET)),
     tahapAkademikRoleId: getEnvOrRuntime("tahapAkademikRoleId", cleanEnvString(process.env.TAHAP_AKADEMIK_ROLE_ID)),
     tahapInterviewRoleId: getEnvOrRuntime("tahapInterviewRoleId", cleanEnvString(process.env.TAHAP_INTERVIEW_ROLE_ID)),
     // Discord REST API (langsung dari server, tanpa bot server)
@@ -120,19 +120,33 @@ export function getJwtSecret(): string {
   return secret;
 }
 
-function isProduction(): boolean {
-  return process.env.NODE_ENV === "production";
-}
-
-const ADMIN_KEY_FALLBACK = "AdminBareskrim2026";
-
+// FASE 1 (minor 1) — FAIL-CLOSED di SEMUA environment, pola sama dengan
+// getJwtSecret. Fallback hardcoded ADMIN_KEY sudah dihapus: nilai lama harus
+// dianggap diketahui publik. Dev lokal wajib mengisi ADMIN_KEY di .env.local.
 export function getAdminKey(): string {
   const key = process.env.ADMIN_KEY;
-  if (key && key.length > 0) return key;
-  if (isProduction()) {
-    throw new Error("ADMIN_KEY wajib diisi di environment production.");
+  if (!key || key.length === 0) {
+    throw new Error(
+      "ADMIN_KEY wajib diisi di environment (semua environment). " +
+        "Hardcoded fallback sudah dihapus; set ADMIN_KEY di environment."
+    );
   }
-  return ADMIN_KEY_FALLBACK;
+  return key;
+}
+
+/**
+ * Secret bersama web <-> discord-bot. Fail-closed: string kosong berarti
+ * bot API tidak boleh menerima perintah apa pun (konsumen wajib menolak).
+ */
+export function getDiscordBotSecret(): string {
+  const secret = cleanEnvString(process.env.DISCORD_BOT_SECRET);
+  if (!secret) {
+    throw new Error(
+      "DISCORD_BOT_SECRET wajib diisi di environment. " +
+        "Default hardcoded sudah dihapus; set DISCORD_BOT_SECRET di environment."
+    );
+  }
+  return secret;
 }
 
 export function getSettings() {

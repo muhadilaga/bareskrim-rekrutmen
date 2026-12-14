@@ -14,8 +14,43 @@ function botHeaders() {
   };
 }
 
-// Resolve Discord user ID dari username atau ID Snowflake
-async function resolveDiscordUser(
+// ------------------------------------------------------------
+// Validasi format input Discord (minor 9). Input yang diterima:
+// - Snowflake ID: 17-20 digit angka
+// - Username Discord modern: a-z 0-9 . _ (2-32 karakter, tanpa @)
+// - Username legacy: nama#1234
+// String di luar pola ini ditolak sebelum menyentuh API/DB.
+// ------------------------------------------------------------
+export type DiscordInputKind = "snowflake" | "username" | "legacy";
+
+export function validateDiscordInput(
+  raw: string
+): { ok: true; value: string; kind: DiscordInputKind } | { ok: false; message: string } {
+  const clean = (raw ?? "").trim().replace(/^@+/, "");
+  if (!clean) {
+    return { ok: false, message: "Username Discord wajib diisi." };
+  }
+  if (/^\d{17,20}$/.test(clean)) {
+    return { ok: true, value: clean, kind: "snowflake" };
+  }
+  if (/^[a-z0-9._]{2,32}$/.test(clean.toLowerCase()) && clean === clean.toLowerCase()) {
+    return { ok: true, value: clean, kind: "username" };
+  }
+  if (/^.{2,32}#\d{4}$/.test(clean)) {
+    return { ok: true, value: clean, kind: "legacy" };
+  }
+  return {
+    ok: false,
+    message:
+      "Format Discord tidak valid. Gunakan username Discord (huruf kecil, angka, titik, garis bawah) atau ID Discord (17-20 digit).",
+  };
+}
+
+// Resolve Discord user ID dari username atau ID Snowflake.
+// HANYA kecocokan username eksak (case-insensitive) yang diterima —
+// fallback hasil pertama pencarian parsial dihapus (minor 9/M-4):
+// string ambigu tidak boleh mengikat role ke orang yang salah.
+export async function resolveDiscordMemberExact(
   username: string
 ): Promise<{ id: string; username: string } | null> {
   const clean = username.trim().replace(/^@/, "");
@@ -32,14 +67,19 @@ async function resolveDiscordUser(
         const member = await res.json();
         return { id: member.user.id, username: member.user.username };
       }
+      return null;
     } catch (e) {
       console.error("[Discord] direct member fetch by ID error:", e);
+      return null;
     }
   }
 
-  // Jika input berupa username Discord biasa
+  // Username legacy nama#1234 -> cocokkan username + discriminator eksak.
+  const legacy = clean.match(/^(.{2,32})#(\d{4})$/);
+  const searchTerm = legacy ? legacy[1] : clean;
+
   try {
-    const url = `${DISCORD_API}/guilds/${CONFIG.discordGuildId}/members/search?query=${encodeURIComponent(clean)}&limit=5`;
+    const url = `${DISCORD_API}/guilds/${CONFIG.discordGuildId}/members/search?query=${encodeURIComponent(searchTerm)}&limit=10`;
     const res = await fetch(url, {
       headers: botHeaders(),
       signal: AbortSignal.timeout(20_000),
@@ -47,17 +87,33 @@ async function resolveDiscordUser(
     if (!res.ok) {
       return null;
     }
-    const members: Array<{ user: { id: string; username: string } }> =
-      await res.json();
+    const members: Array<{
+      nick?: string | null;
+      user: { id: string; username: string; discriminator?: string };
+    }> = await res.json();
+    if (legacy) {
+      const match = members.find(
+        (m) =>
+          m.user.username.toLowerCase() === legacy[1].toLowerCase() &&
+          m.user.discriminator === legacy[2]
+      );
+      return match?.user ?? null;
+    }
     const match = members.find(
-      (m) =>
-        m.user.username.toLowerCase() === clean.toLowerCase()
+      (m) => m.user.username.toLowerCase() === clean.toLowerCase()
     );
-    return match?.user ?? members[0]?.user ?? null;
+    return match?.user ?? null;
   } catch (e) {
-    console.error("[Discord] resolveDiscordUser error:", e);
+    console.error("[Discord] resolveDiscordMemberExact error:", e);
     return null;
   }
+}
+
+// Nama lama dipertahankan untuk pemanggil internal; perilakunya kini eksak.
+async function resolveDiscordUser(
+  username: string
+): Promise<{ id: string; username: string } | null> {
+  return resolveDiscordMemberExact(username);
 }
 
 function roleIdFromConfig(roleName: string): string | null {

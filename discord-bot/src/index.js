@@ -26,6 +26,14 @@ function guildId() {
 function apiSecret() {
   return process.env.WEB_API_SECRET || process.env.DISCORD_BOT_SECRET || "";
 }
+// Fail-closed (Fase 1 minor 1): bot menolak start bila secret API kosong.
+// Tidak ada default hardcoded — nilai lama harus dianggap diketahui publik.
+if (!apiSecret()) {
+  console.error(
+    "[FATAL] WEB_API_SECRET/DISCORD_BOT_SECRET belum diisi. Bot menolak start (fail-closed). Set secret di environment."
+  );
+  process.exit(1);
+}
 function verifySecret(req, res, next) {
   const secret = req.headers["x-bot-secret"];
   if (!secret || secret !== apiSecret()) {
