@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Pre-commit secret scan (Fase 0/1). Aktifkan sekali per clone:
+#   git config core.hooksPath scripts/hooks
+# Memakai gitleaks bila tersedia; bila tidak, grep pola secret umum
+# pada diff yang di-stage. Commit dibatalkan bila ada temuan.
+set -euo pipefail
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact
+  exit 0
+fi
+
+# Fallback tanpa gitleaks: pola token/secret yang jelas.
+PATTERNS='(JWT_SECRET|ADMIN_KEY|PIN_PEPPER|DISCORD_BOT_SECRET|WEB_API_SECRET|OAUTH_STATE_ENCRYPTION_KEY|ROBLOX_OAUTH_CLIENT_SECRET|DISCORD_CLIENT_SECRET)=["'\'']?[A-Za-z0-9+/=_-]{24,}'
+WEBHOOK='discord\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{20,}'
+DBURL='postgresql://[^:[:space:]"]+:[^@[:space:]"]{8,}@'
+
+DIFF="$(git diff --cached -U0 -- . ':(exclude).env.example' ':(exclude)discord-bot/.env.example' ':(exclude)scripts/hooks/pre-commit' || true)"
+if echo "$DIFF" | grep -E "^\+.*($PATTERNS|$WEBHOOK|$DBURL)" >/dev/null; then
+  echo "[pre-commit] Kemungkinan secret terdeteksi di perubahan yang di-stage."
+  echo "Commit dibatalkan. Pindahkan nilai asli ke environment variable."
+  echo "Pasang gitleaks untuk pemindaian yang lebih akurat."
+  exit 1
+fi
+exit 0
