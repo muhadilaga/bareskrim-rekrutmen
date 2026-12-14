@@ -45,7 +45,7 @@
 | Student Claim (Registration ID + Access Token) | Tidak ada | 🆕 Implemented — TASK 03L.2D (SELESAI) | Terpasang `StudentClaimForm.tsx` & `/api/applications/claim`. Verify raw `accessToken` via `hashAccessToken` (SHA-256) & `timingSafeEqual`. Semantik *one-time disclosure*, klaim berulang *idempotent*. `linkApplicationToUser` menautkan `userId` tanpa mengubah `ApplicationStatus` ke `DITERIMA` |
 | Admin auth 2-stage AdminKey+Discord | ✅ Active | 🔄 Preserved | Mekanisme sama: AdminKey → Discord OAuth verify |
 | Admin session cookie `brk_admin_verified` | ✅ Active | 🔄 Preserved | Cookie name dan logic identik (signed JWT 12 jam) |
-| JWT & AdminKey hardcoded fallback | ✅ Ada fallback | ⬆️ Improved (partial) | `getJwtSecret` fail-closed semua env (TASK 03L.2B.2); **TAPI** `ADMIN_KEY_FALLBACK` (`"AdminBareskrim2026"`) & `sessionStorage` AdminKey masih ada — **RISIKO KEAMANAN** |
+| JWT & AdminKey hardcoded fallback | ✅ Ada fallback | ⬆️ Improved (partial) | `getJwtSecret` fail-closed semua env (TASK 03L.2B.2); **TAPI** `ADMIN_KEY_FALLBACK` (`"<ADMIN_KEY_FALLBACK_LAMA_DIHAPUS>"`) & `sessionStorage` AdminKey masih ada — **RISIKO KEAMANAN** |
 
 ---
 

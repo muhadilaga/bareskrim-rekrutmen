@@ -146,7 +146,7 @@ Dokumen ini mendefinisikan urutan implementasi V2 berdasarkan **dependency-drive
 
 ## Tahap 5 — Security Hardening
 
-**Tujuan:** Hapus `ADMIN_KEY_FALLBACK` (`"AdminBareskrim2026"`), hardening admin auth menjadi fail-closed.
+**Tujuan:** Hapus `ADMIN_KEY_FALLBACK` (`"<ADMIN_KEY_FALLBACK_LAMA_DIHAPUS>"`), hardening admin auth menjadi fail-closed.
 
 **Scope:**
 - `constants.ts` — fungsi `getAdminKey()` mengikuti pola fail-closed `getJwtSecret` (TASK 03L.2B.2). Throw error jika `ADMIN_KEY` env var tidak di-set.

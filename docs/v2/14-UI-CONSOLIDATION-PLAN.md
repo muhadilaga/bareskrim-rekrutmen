@@ -227,7 +227,7 @@ Dashboard dasar sudah tersedia di Tahap 2. Tahap ini mencakup status Application
 | **Real OAuth Smoke Test** (TASK 03L.2B.3) | Bukti callback sukses dan trusted browser session untuk fondasi | **PASS untuk jalur sukses yang diuji**; isu A/B tetap terbuka |
 | **Student Claim API** (TASK 03L.2D) | Form Registration ID + Access Token (`student-login.html` referensi) dipasang setelah API claim terbukti. Algoritma hash: SHA-256 (`hashAccessToken`) dengan `timingSafeEqual`. `linkApplicationToUser` menautkan `userId` tanpa mengubah `ApplicationStatus` menjadi `DITERIMA` | Belum ada |
 | **ApplicationStatus Guard** | Panel siswa (Tahap 3) menampilkan status `ApplicationStatus` (`MENUNGGU_VERIFIKASI`, `DITERIMA`, `DITOLAK`), tetapi rute ujian/absensi belum memeriksa `DITERIMA` — blocker fungsional sebelum peserta nyata | Belum ada (temuan 03L.2B.1) |
-| **Security Hardening (ADMIN_KEY_FALLBACK & sessionStorage)** | `ADMIN_KEY_FALLBACK` (`"AdminBareskrim2026"`) wajib di-hardening (fail-closed) di Tahap 5 SEBELUM Tahap 9. Penyimpanan `sessionStorage.admin_key` di browser harus dihilangkan di Tahap 9 | Sebagian (`JWT_SECRET` fail-closed DONE; `ADMIN_KEY` belum) |
+| **Security Hardening (ADMIN_KEY_FALLBACK & sessionStorage)** | `ADMIN_KEY_FALLBACK` (`"<ADMIN_KEY_FALLBACK_LAMA_DIHAPUS>"`) wajib di-hardening (fail-closed) di Tahap 5 SEBELUM Tahap 9. Penyimpanan `sessionStorage.admin_key` di browser harus dihilangkan di Tahap 9 | Sebagian (`JWT_SECRET` fail-closed DONE; `ADMIN_KEY` belum) |
 | **Data Periode Dev** | `/login` baru tidak bergantung periode; absensi/ujian tetap butuh `ExamPeriod` aktif saat diuji | Terpisah |
 
 Urutan lanjutan: **Fondasi login/dashboard (03L.2C, selesai)** → **Student Claim (03L.2D)** → **ApplicationStatus Guard** → **portal peserta Tahap 3**. Konsolidasi token lintas area, Admin, dan pembersihan legacy tetap pekerjaan terpisah.
@@ -250,7 +250,7 @@ Inventaris dari `AdminPanel.tsx` + 26 route `api/admin/*` — migrasi visual **t
 10. **Tombol tema** (opsional, sesuai referensi admin.html `◐`).
 
 **Risiko keamanan yang dicatat:**
-- `ADMIN_KEY_FALLBACK = "AdminBareskrim2026"` masih ada di `src/lib/constants.ts` — jika `ADMIN_KEY` kosong di environment production, `getAdminKey()` mengembalikan key publik yang diketahui. **Direkomendasikan TASK terpisah:** hapus fallback (fail-closed seperti `getJwtSecret`, TASK 03L.2B.2).
+- `ADMIN_KEY_FALLBACK = "<ADMIN_KEY_FALLBACK_LAMA_DIHAPUS>"` masih ada di `src/lib/constants.ts` — jika `ADMIN_KEY` kosong di environment production, `getAdminKey()` mengembalikan key publik yang diketahui. **Direkomendasikan TASK terpisah:** hapus fallback (fail-closed seperti `getJwtSecret`, TASK 03L.2B.2).
 - `sessionStorage.admin_key` menyimpan key plaintext di browser (pola legacy). Pemindaian tetap diverifikasi server; pertimbangkan hapus penyimpanan key di klien pada Tahap 4 (cukup cookie sesi).
 - Menyembunyikan tautan `/admin` dari footer (§3.1 Opsi A) mengurangi surface, **bukan** menggantikan autentikasi.
 
