@@ -3,7 +3,6 @@ import { getSessionUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getRobloxUserSummary } from "@/lib/roblox";
 import { ensureSchema } from "@/lib/init-schema";
-import { generateCandidateExamPin } from "@/lib/exam-service";
 
 export const dynamic = "force-dynamic";
 
@@ -48,15 +47,13 @@ export async function GET(req: Request) {
     if (!targetUser && queryUsername) {
       const lowerKey = queryUsername.toLowerCase().trim();
 
-      // A. Cek tabel User (database casis yang sudah ada)
+      // A. Cek tabel User (database casis yang sudah ada).
+      // Fase 1: resolusi identitas hanya username Roblox eksak —
+      // displayName/discordUsername tidak lagi dipakai mencocokkan orang.
       try {
         const dbUser = await prisma.user.findFirst({
           where: {
-            OR: [
-              { username: { equals: queryUsername, mode: "insensitive" } },
-              { displayName: { equals: queryUsername, mode: "insensitive" } },
-              { discordUsername: { equals: queryUsername, mode: "insensitive" } },
-            ],
+            username: { equals: queryUsername, mode: "insensitive" },
             deletedAt: null,
           },
           select: {
@@ -67,6 +64,7 @@ export async function GET(req: Request) {
             avatarUrl: true,
             policeGroupRank: true,
             robloxId: true,
+            ownershipVerifiedAt: true,
           },
         });
         if (dbUser) {
@@ -83,7 +81,6 @@ export async function GET(req: Request) {
             OR: [
               { robloxUsernameKey: lowerKey },
               { robloxUsername: { equals: queryUsername, mode: "insensitive" } },
-              { discordId: { equals: queryUsername, mode: "insensitive" } },
             ],
             deletedAt: null,
           },
@@ -157,12 +154,9 @@ export async function GET(req: Request) {
         where: {
           periodId: activePeriod.id,
           tahap: "AKADEMIK",
-          OR: [
-            ...lookupIds.map((uid) => ({ userId: uid })),
-            ...(targetUser?.discordUsername
-              ? [{ discordUserId: targetUser.discordUsername }]
-              : []),
-          ],
+          // Fase 1: hanya userId tepercaya — klaim Discord tidak lagi
+          // dipakai mencocokkan absensi orang lain.
+          OR: lookupIds.map((uid) => ({ userId: uid })),
         },
         orderBy: { createdAt: "desc" },
       });
@@ -202,6 +196,10 @@ export async function GET(req: Request) {
       registered: true,
       attended: !!attendance,
       attendanceOpen: activePeriod.isAttendanceOpen,
+      // Fase 1: PIN tidak pernah dikembalikan endpoint ini. PIN diterbitkan
+      // sekali via POST /api/exam/pin untuk sesi terverifikasi pemiliknya.
+      ownershipVerified: !!targetUser?.ownershipVerifiedAt,
+      verificationRequired: !!attendance && attendance.ownershipStatus !== "VERIFIED",
       attendance: attendance
         ? {
             id: attendance.id,
@@ -211,7 +209,11 @@ export async function GET(req: Request) {
             motivationReason: attendance.motivationReason,
             motivationAttemptCount: attendance.motivationAttemptCount,
             roleEligible: attendance.roleEligible,
-            examPin: attendance.roleEligible && targetUser ? generateCandidateExamPin(targetUser.username, activePeriod.id) : null,
+            ownershipStatus: attendance.ownershipStatus,
+            pinIssued:
+              sessionUser && targetUser && sessionUser.id === targetUser.id
+                ? !!attendance.examPinHash
+                : null,
             createdAt: attendance.createdAt.toISOString(),
           }
         : null,
