@@ -279,6 +279,14 @@ model Attendance {
   examPinAttempts    Int @default(0)
   examPinLockedUntil DateTime?
 
+  // Status pemberian role Discord Tahap Akademik (aditif, 14 Des 2026):
+  // roleEligible = layak; kolom ini mencatat hasil percobaan pemberian role
+  // agar kegagalan Discord terlihat staf dan bisa di-retry (bukan hilang
+  // diam-diam). roleAssignedAt terisi = role terkonfirmasi terpasang.
+  roleAssignedAt DateTime?
+  roleError      String?
+  roleAttempts   Int @default(0)
+
   createdAt     DateTime @default(now())
   deletedAt     DateTime?
 
