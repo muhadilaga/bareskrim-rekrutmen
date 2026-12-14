@@ -11,11 +11,15 @@ export function VerificationPanel({
   username,
   ownershipStatus,
   roleEligible,
+  roleStatus,
+  roleError,
   onVerified,
 }: {
   username: string;
   ownershipStatus?: string | null;
   roleEligible?: boolean;
+  roleStatus?: string | null;
+  roleError?: string | null;
   onVerified?: () => void;
 }) {
   const [verified, setVerified] = useState(ownershipStatus === "VERIFIED");
@@ -25,11 +29,19 @@ export function VerificationPanel({
   const [pin, setPin] = useState<string | null>(null);
   const [pinIssued, setPinIssued] = useState<boolean | null>(null);
   const [pinBusy, setPinBusy] = useState(false);
+  const [roleBusy, setRoleBusy] = useState(false);
+  const [currentRoleStatus, setCurrentRoleStatus] = useState<string | null>(roleStatus ?? null);
+  const [currentRoleError, setCurrentRoleError] = useState<string | null>(roleError ?? null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     setVerified(ownershipStatus === "VERIFIED");
   }, [ownershipStatus]);
+
+  useEffect(() => {
+    setCurrentRoleStatus(roleStatus ?? null);
+    setCurrentRoleError(roleError ?? null);
+  }, [roleStatus, roleError]);
 
   const refreshPinStatus = useCallback(async () => {
     try {
@@ -95,6 +107,27 @@ export function VerificationPanel({
       setMessage({ ok: false, text: "Terjadi kesalahan jaringan. Silakan coba lagi." });
     } finally {
       setBioBusy(false);
+    }
+  }
+
+  async function retryRole() {
+    setRoleBusy(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/attendance/role/retry", { method: "POST" });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.ok) {
+        setCurrentRoleStatus(json.roleStatus ?? (json.roleAssigned ? "assigned" : "failed"));
+        setCurrentRoleError(json.roleError ?? null);
+        setMessage({ ok: !!json.roleAssigned, text: json.message });
+        if (json.roleAssigned) onVerified?.();
+      } else {
+        setMessage({ ok: false, text: json.message || "Gagal memproses pemberian role." });
+      }
+    } catch {
+      setMessage({ ok: false, text: "Terjadi kesalahan jaringan. Silakan coba lagi." });
+    } finally {
+      setRoleBusy(false);
     }
   }
 
@@ -208,6 +241,34 @@ export function VerificationPanel({
                 {bioBusy ? "Memeriksa..." : "Periksa Bio Saya"}
               </button>
             </div>
+          )}
+        </div>
+      )}
+
+      {verified && roleEligible && (
+        <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
+          {currentRoleStatus === "assigned" ? (
+            <p style={{ margin: 0, fontSize: "12px", color: "var(--casis-green, #78c889)" }}>
+              Role Tahap Akademik terpasang di Discord Anda.
+            </p>
+          ) : (
+            <>
+              <p style={{ margin: 0, fontSize: "12px", color: "#e08a8a" }}>
+                Role Tahap Akademik belum terpasang
+                {currentRoleError ? `: ${currentRoleError}` : "."} Pastikan Anda sudah
+                bergabung ke server Discord Pusdik dengan username yang sama seperti saat
+                absen, lalu coba lagi.
+              </p>
+              <button
+                type="button"
+                onClick={retryRole}
+                disabled={roleBusy}
+                className="attendance-secondary-btn"
+                style={{ minHeight: "40px", fontSize: "11px", padding: "8px 14px" }}
+              >
+                {roleBusy ? "Memproses..." : "Coba Berikan Role Lagi"}
+              </button>
+            </>
           )}
         </div>
       )}

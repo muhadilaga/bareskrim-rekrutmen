@@ -12,6 +12,9 @@ interface AttendanceRecord {
   motivationReason?: string | null;
   motivationAttemptCount?: number;
   roleEligible?: boolean;
+  roleStatus?: string | null;
+  roleError?: string | null;
+  roleAssignedAt?: string | null;
   ownershipStatus?: string | null;
   pinIssued?: boolean | null;
   createdAt: string;
@@ -44,6 +47,8 @@ export function AttendanceChecker() {
     ok: boolean;
     message: string;
     roleEligible?: boolean;
+    roleStatus?: string | null;
+    roleError?: string | null;
     ownershipStatus?: string | null;
     verificationRequired?: boolean;
     motivationStatus?: string;
@@ -149,6 +154,8 @@ export function AttendanceChecker() {
           ok: true,
           message: json.message,
           roleEligible: json.roleEligible,
+          roleStatus: json.roleStatus ?? null,
+          roleError: json.roleError ?? null,
           ownershipStatus: json.ownershipStatus ?? json.attendance?.ownershipStatus ?? null,
           verificationRequired: json.verificationRequired,
           motivationStatus: json.motivationStatus,
@@ -557,6 +564,8 @@ export function AttendanceChecker() {
                   username={casisProfile?.username || robloxUsername.trim()}
                   ownershipStatus={feedback.ownershipStatus ?? attendanceData?.ownershipStatus}
                   roleEligible={feedback.roleEligible ?? attendanceData?.roleEligible}
+                  roleStatus={feedback.roleStatus ?? attendanceData?.roleStatus}
+                  roleError={feedback.roleError ?? attendanceData?.roleError}
                 />
                 <div className="flex flex-wrap gap-2">
                   <Link href="/dashboard" className="attendance-submit-btn" style={{ marginTop: 0, textDecoration: "none", minHeight: "40px", fontSize: "11px", padding: "8px 14px" }}>
@@ -577,6 +586,8 @@ export function AttendanceChecker() {
             username={casisProfile?.username || robloxUsername.trim()}
             ownershipStatus={attendanceData.ownershipStatus}
             roleEligible={attendanceData.roleEligible}
+            roleStatus={attendanceData.roleStatus}
+            roleError={attendanceData.roleError}
           />
         )}
 
@@ -605,7 +616,7 @@ export function AttendanceChecker() {
                 required
                 value={discordUsername}
                 onChange={(e) => setDiscordUsername(e.target.value)}
-                placeholder="Contoh: ares#1234 atau ares_discord"
+                placeholder="Contoh: ares_discord (username Discord, tanpa #1234)"
               />
             </div>
 
@@ -803,6 +814,8 @@ export function AttendanceChecker() {
                       username={checkResult.user?.username || checkUsername.trim() || robloxUsername.trim()}
                       ownershipStatus={checkResult.attendance.ownershipStatus}
                       roleEligible={checkResult.attendance.roleEligible}
+                      roleStatus={checkResult.attendance.roleStatus}
+                      roleError={checkResult.attendance.roleError}
                     />
 
                     <div className="flex flex-col sm:flex-row gap-2 mt-4 pt-3 border-t border-white/10">
