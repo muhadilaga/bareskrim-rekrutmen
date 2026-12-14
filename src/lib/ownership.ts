@@ -54,6 +54,9 @@ export interface FinalizeResult {
 export async function finalizeOwnershipVerification(params: {
   userId: string;
   method: VerificationMethod;
+  /** Periode yang sudah divalidasi pemanggil (mis. Candidate Guard) —
+   *  bila diisi, tidak ada query periode ulang. */
+  periodId?: string;
 }): Promise<FinalizeResult> {
   const user = await prisma.user.findUnique({ where: { id: params.userId } });
   if (!user) return { discordBound: false, roleAssigned: false, roleError: "User tidak ditemukan." };
@@ -65,10 +68,12 @@ export async function finalizeOwnershipVerification(params: {
     });
   }
 
-  const activePeriod = await prisma.examPeriod.findFirst({
-    where: { isActive: true, deletedAt: null },
-    select: { id: true },
-  });
+  const activePeriod = params.periodId
+    ? { id: params.periodId }
+    : await prisma.examPeriod.findFirst({
+        where: { isActive: true, deletedAt: null },
+        select: { id: true },
+      });
 
   let attendance = null;
   if (activePeriod) {

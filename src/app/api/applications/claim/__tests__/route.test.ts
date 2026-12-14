@@ -29,9 +29,9 @@ beforeEach(async () => {
   vi.stubEnv("ROBLOX_OAUTH_REDIRECT_URI", "https://portal.example/api/auth/roblox/callback");
   mock.sequence++;
   const userId = `synthetic-user-${mock.sequence}`;
-  mock.findUser.mockReset().mockResolvedValue({ id: userId, username: "CasisTest", deletedAt: null });
+  mock.findUser.mockReset().mockResolvedValue({ id: userId, username: "CasisTest", deletedAt: null, sessionVersion: 1, ownershipVerifiedAt: new Date("2026-01-05T00:00:00.000Z") });
   mock.claim.mockReset().mockResolvedValue({ success: true, isAlreadyLinked: false });
-  await token({ userId, authVersion: 2, authMethod: "ROBLOX_OIDC", isOwnershipVerified: true });
+  await token({ userId, authVersion: 2, authMethod: "ROBLOX_OIDC", isOwnershipVerified: true, sv: 1 });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });

@@ -23,6 +23,10 @@ const USER = {
   displayName: "Casis Satu",
   discordUsername: null,
   matraBlocked: false,
+  sessionVersion: 1,
+  ownershipVerifiedAt: new Date("2026-01-05T00:00:00.000Z"),
+  verificationMethod: "ROBLOX_OIDC",
+  discordId: null,
   policeGroupRankNumber: null,
   deletedAt: null,
   bannedGroupIds: null,
@@ -152,7 +156,16 @@ const logStudentActionMock = vi.fn(async (args: Record<string, unknown>) => {
 });
 
 vi.mock("@/lib/prisma", () => ({ prisma: mockPrisma }));
-vi.mock("@/lib/auth", () => ({ getSessionUser: vi.fn(async () => USER) }));
+vi.mock("@/lib/auth", () => ({ getSessionUser: vi.fn(async () => USER),
+  signCasisPortalSession: vi.fn(async () => "test-portal-token"),
+  attachCasisSessionCookie: (res: { cookies: { set: (...a: unknown[]) => void } }, token: string) => {
+    res.cookies.set("brk_token", token, { httpOnly: true, path: "/" });
+    return res;
+  },
+  CASIS_PORTAL_SESSION_SECONDS: 12 * 60 * 60,
+  isOwnershipVerified: (u: { ownershipVerifiedAt?: Date | null } | null | undefined) => Boolean(u?.ownershipVerifiedAt),
+  revokeUserSessions: vi.fn(async () => {}),
+}));
 vi.mock("@/lib/audit", () => ({ logStudentAction: logStudentActionMock }));
 vi.mock("@/lib/rate-limit", () => {
   const ok = { ok: true, retryAfterSeconds: 0 };
@@ -169,7 +182,25 @@ vi.mock("@/lib/discord-api", () => ({
   assignDiscordRoleById: vi.fn(async () => ({ ok: true })),
   removeDiscordRoleById: vi.fn(async () => ({ ok: true })),
   assignDiscordRoleAndNickname: vi.fn(async () => ({ ok: true, nicknameOk: true })),
+  resolveDiscordMemberExact: vi.fn(async () => null),
+  validateDiscordInput: (raw: string) => {
+    const clean = (raw ?? "").trim().replace(/^@+/, "");
+    if (!clean) return { ok: false, message: "Username Discord wajib diisi." };
+    if (/^\d{17,20}$/.test(clean)) return { ok: true, value: clean, kind: "snowflake" };
+    if (/^[a-z0-9._]{2,32}$/.test(clean) && clean === clean.toLowerCase()) return { ok: true, value: clean, kind: "username" };
+    if (/^.{2,32}#\d{4}$/.test(clean)) return { ok: true, value: clean, kind: "legacy" };
+    return { ok: false, message: "Format Discord tidak valid." };
+  },
 }));
+// Fase 1: submit route kini memakai validateDiscordInput + finalizeOwnershipVerification.
+vi.mock("@/lib/ownership", () => ({
+  finalizeOwnershipVerification: vi.fn(async () => ({
+    discordBound: false,
+    roleAssigned: false,
+    roleError: null,
+  })),
+}));
+
 
 const attendanceSubmitRoute = await import("@/app/api/attendance/submit/route");
 

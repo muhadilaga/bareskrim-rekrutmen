@@ -351,6 +351,7 @@ export async function POST(req: Request) {
         const finalize = await finalizeOwnershipVerification({
           userId: user.id,
           method: (user.verificationMethod as VerificationMethod | null) ?? "ROBLOX_OIDC",
+          periodId: period.id,
         }).catch(() => null);
 
         const token = await signCasisPortalSession({
@@ -473,6 +474,7 @@ export async function POST(req: Request) {
     const finalize = await finalizeOwnershipVerification({
       userId: user.id,
       method: (user.verificationMethod as VerificationMethod | null) ?? "ROBLOX_OIDC",
+      periodId: period.id,
     }).catch(() => null);
 
     const token = await signCasisPortalSession({

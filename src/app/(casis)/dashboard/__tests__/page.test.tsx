@@ -28,11 +28,12 @@ vi.mock("@/lib/exam-service", () => ({ startExamSession: fixtures.startExam }));
 import DashboardPage, { dynamic } from "../page";
 import LoginPage from "../../login/page";
 
-const claims = { userId: "synthetic-user-a", robloxId: 123, authVersion: 2, authMethod: "ROBLOX_OIDC", isOwnershipVerified: true };
+const claims = { userId: "synthetic-user-a", robloxId: 123, authVersion: 2, authMethod: "ROBLOX_OIDC", isOwnershipVerified: true, sv: 1 };
 const userA = {
   id: "synthetic-user-a", robloxId: 987654321n, username: "CasisAlpha", displayName: "Casis Alpha",
   accessToken: "synthetic-access-secret", nonce: "synthetic-nonce", state: "synthetic-state",
   policeGroupRankName: "SYNTHETIC_RANK", isPoliceMember: true,
+  sessionVersion: 1, ownershipVerifiedAt: new Date("2026-01-05T00:00:00.000Z"), deletedAt: null,
 };
 async function setSession(payload: Record<string, unknown> = claims, expired = false) {
   const jwt = await new SignJWT(payload).setProtectedHeader({ alg: "HS256" }).setIssuedAt()
