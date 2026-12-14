@@ -93,6 +93,21 @@ async function getUserById(userId: number): Promise<RobloxUserInfo | null> {
   return { id: json.id, name: json.name, displayName: json.displayName };
 }
 
+/**
+ * Deskripsi (bio) profil Roblox — dipakai verifikasi bio-code (Fase 1).
+ * Selalu fetch segar (tanpa cache) karena casis baru saja mengubah bio-nya.
+ */
+export async function getRobloxProfileDescription(userId: number): Promise<string | null> {
+  try {
+    const json = await robloxFetch<{ description?: string }>(
+      `https://users.roblox.com/v1/users/${userId}`
+    );
+    return typeof json.description === "string" ? json.description : "";
+  } catch {
+    return null;
+  }
+}
+
 async function doResolve(username: string): Promise<RobloxUserInfo | null> {
   const cacheKey = username.toLowerCase();
   const body = { usernames: [username], excludeBannedUsers: false };

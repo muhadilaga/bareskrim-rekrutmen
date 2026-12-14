@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSessionUser, signCasisPortalSession, attachCasisSessionCookie } from "@/lib/auth";
-import { startExamSession, generateCandidateExamPin } from "@/lib/exam-service";
+import { startExamSession } from "@/lib/exam-service";
+import { verifyExamPin } from "@/lib/exam-pin";
 import { logStudentAction } from "@/lib/audit";
 import { prisma } from "@/lib/prisma";
 import { examPinLimiter } from "@/lib/rate-limit";
@@ -62,7 +63,11 @@ export async function GET(req: Request) {
 
    /**
    * Autentikasi Ruang Ujian Casis menggunakan PIN 6 Digit (Tahap Akademik).
-   * Memverifikasi username Roblox + PIN, mengecek status roleEligible di Attendance.
+   * Fase 1 (M-5): PIN acak ter-hash di DB, verifikasi constant-time,
+   * lockout persisten 5x salah -> 15 menit. PIN hanya ada untuk kandidat
+   * yang kepemilikannya terverifikasi (ownershipStatus VERIFIED).
+   * Pesan kegagalan dibuat seragam agar tidak membocorkan bagian mana
+   * yang salah (username vs PIN).
    */
    export async function POST(req: Request) {
    try {
@@ -105,25 +110,20 @@ export async function GET(req: Request) {
        );
      }
 
-     const expectedPin = generateCandidateExamPin(username, activePeriod.id);
-     if (pin !== expectedPin) {
-       return NextResponse.json(
-         { ok: false, message: "PIN Ujian salah atau tidak sesuai dengan akun Roblox Anda." },
-         { status: 401 }
-       );
-     }
+     const genericPinError = NextResponse.json(
+       { ok: false, message: "PIN Ujian salah atau tidak sesuai dengan akun Roblox Anda." },
+       { status: 401 }
+     );
 
      const user = await prisma.user.findFirst({
        where: {
          username: { equals: username, mode: "insensitive" },
+         deletedAt: null,
        },
      });
 
      if (!user) {
-       return NextResponse.json(
-         { ok: false, message: "Data Casis tidak ditemukan. Pastikan Anda telah mengisi absensi." },
-         { status: 404 }
-       );
+       return genericPinError;
      }
 
      if (user.matraBlocked) {
@@ -136,23 +136,14 @@ export async function GET(req: Request) {
        );
      }
 
-     let attendance = await prisma.attendance.findFirst({
+     const attendance = await prisma.attendance.findFirst({
        where: {
+         userId: user.id,
          periodId: activePeriod.id,
+         tahap: "AKADEMIK",
          deletedAt: null,
-         OR: [
-           { userId: user.id },
-           ...(user.discordUsername ? [{ discordUserId: user.discordUsername }] : []),
-         ],
        },
      });
-
-     if (attendance && !attendance.userId && user.id) {
-       await prisma.attendance.update({
-         where: { id: attendance.id },
-         data: { userId: user.id },
-       }).catch(() => null);
-     }
 
      if (!attendance || !attendance.roleEligible) {
        return NextResponse.json(
@@ -164,6 +155,45 @@ export async function GET(req: Request) {
        );
      }
 
+     if (attendance.ownershipStatus !== "VERIFIED" || !user.ownershipVerifiedAt) {
+       return NextResponse.json(
+         {
+           ok: false,
+           message: "Kepemilikan akun Roblox Anda belum terverifikasi. Selesaikan verifikasi di dashboard untuk menerima PIN ujian.",
+         },
+         { status: 403 }
+       );
+     }
+
+     const pinResult = await verifyExamPin({
+       attendanceId: attendance.id,
+       userId: user.id,
+       periodId: activePeriod.id,
+       pin,
+     });
+
+     if (!pinResult.ok) {
+       if (pinResult.reason === "LOCKED") {
+         return NextResponse.json(
+           {
+             ok: false,
+             message: "PIN terkunci sementara karena terlalu banyak percobaan salah. Coba lagi dalam 15 menit atau hubungi panitia.",
+           },
+           { status: 429 }
+         );
+       }
+       if (pinResult.reason === "NOT_ISSUED" || pinResult.reason === "EXPIRED") {
+         return NextResponse.json(
+           {
+             ok: false,
+             message: "PIN ujian belum diterbitkan atau sudah kedaluwarsa. Ambil PIN baru dari dashboard terverifikasi Anda.",
+           },
+           { status: 403 }
+         );
+       }
+       return genericPinError;
+     }
+
      if (activePeriod.recruitmentPeriodId) {
        await ensureCandidateApplication(prisma, user, activePeriod.recruitmentPeriodId).catch(() => null);
      }
@@ -171,6 +201,7 @@ export async function GET(req: Request) {
      const token = await signCasisPortalSession({
        userId: user.id,
        robloxId: user.robloxId ? Number(user.robloxId) : undefined,
+       sessionVersion: user.sessionVersion,
      });
 
      const response = NextResponse.json({
