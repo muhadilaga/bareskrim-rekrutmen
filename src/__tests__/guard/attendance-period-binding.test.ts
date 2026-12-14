@@ -200,6 +200,16 @@ vi.mock("@/lib/ownership", () => ({
     roleError: null,
   })),
 }));
+// Perbaikan role: submit route memanggil ensureAkademikRole setelah finalize.
+vi.mock("@/lib/akademik-role", () => ({
+  ensureAkademikRole: vi.fn(async () => ({
+    status: "assigned",
+    roleAssigned: true,
+    roleError: null,
+    roleAttempts: 1,
+    discordBound: true,
+  })),
+}));
 
 
 const attendanceSubmitRoute = await import("@/app/api/attendance/submit/route");

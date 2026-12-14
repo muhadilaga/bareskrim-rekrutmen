@@ -98,9 +98,14 @@ vi.mock("@/lib/roblox", () => ({
   getRobloxProfileDescription: vi.fn(async () => state.description),
 }));
 
-vi.mock("@/lib/discord-api", () => ({
-  resolveDiscordMemberExact: vi.fn(async () => null),
-  assignDiscordRoleAndNickname: vi.fn(async () => ({ ok: true, nicknameOk: true })),
+vi.mock("@/lib/akademik-role", () => ({
+  ensureAkademikRole: vi.fn(async () => ({
+    status: "assigned",
+    roleAssigned: true,
+    roleError: null,
+    roleAttempts: 1,
+    discordBound: true,
+  })),
 }));
 
 vi.mock("@/lib/audit", () => ({ logStudentAction: vi.fn(async () => {}) }));

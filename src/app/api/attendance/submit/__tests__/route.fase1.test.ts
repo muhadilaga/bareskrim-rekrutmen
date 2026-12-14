@@ -125,6 +125,23 @@ vi.mock("@/lib/application-service", () => ({
 const finalizeMock = vi.fn(async () => ({ discordBound: true, roleAssigned: true, roleError: null }));
 vi.mock("@/lib/ownership", () => ({ finalizeOwnershipVerification: finalizeMock }));
 
+const ensureRoleMock = vi.fn(
+  async (): Promise<{
+    status: string;
+    roleAssigned: boolean;
+    roleError: string | null;
+    roleAttempts: number;
+    discordBound: boolean;
+  }> => ({
+    status: "assigned",
+    roleAssigned: true,
+    roleError: null,
+    roleAttempts: 1,
+    discordBound: true,
+  })
+);
+vi.mock("@/lib/akademik-role", () => ({ ensureAkademikRole: ensureRoleMock }));
+
 vi.mock("@/lib/discord-api", () => ({
   validateDiscordInput: (raw: string) => {
     const clean = (raw ?? "").trim().replace(/^@+/, "");
@@ -170,6 +187,7 @@ beforeEach(() => {
   state.attendanceCreateCalls = [];
   state.attendanceUpdateCalls = [];
   finalizeMock.mockClear();
+  ensureRoleMock.mockClear();
 });
 
 describe("POST /api/attendance/submit — jalur publik (K-1)", () => {
@@ -258,5 +276,73 @@ describe("POST /api/attendance/submit — jalur terverifikasi", () => {
     expect(json).not.toHaveProperty("examPin");
     expect(state.attendanceCreateCalls[0]!.ownershipStatus).toBe("VERIFIED");
     expect(finalizeMock).toHaveBeenCalledTimes(1);
+    expect(ensureRoleMock).toHaveBeenCalledWith("att-1");
+    expect(json.roleAssigned).toBe(true);
+    expect(json.roleStatus).toBe("assigned");
+  });
+
+  it("revisi motivasi lolos: ensureAkademikRole dipanggil dan role terpasang (bug P1)", async () => {
+    state.sessionUser = baseUser({
+      ownershipVerifiedAt: new Date("2026-01-05T00:00:00.000Z"),
+      verificationMethod: "ROBLOX_OIDC",
+    });
+    state.existingAttendance = {
+      id: "att-1",
+      userId: "user-1",
+      periodId: "ep-1",
+      tahap: "AKADEMIK",
+      status: "HADIR",
+      discordUserId: "casis.discord",
+      motivation: "motivasi lama yang singkat",
+      motivationStatus: "REVIEW",
+      roleEligible: false,
+      ownershipStatus: "VERIFIED",
+      createdAt: new Date(),
+    };
+    const res = await POST(post(PUBLIC_BODY));
+    expect(res.status).toBe(200);
+
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(state.attendanceUpdateCalls).toHaveLength(1);
+    expect(state.attendanceUpdateCalls[0]!.roleEligible).toBe(true);
+    expect(ensureRoleMock).toHaveBeenCalledWith("att-1");
+    expect(json.roleAssigned).toBe(true);
+    expect(json.roleStatus).toBe("assigned");
+    expect(String(json.message)).toContain("role Tahap Akademik terpasang");
+  });
+
+  it("revisi lolos tapi role gagal: pesan jujur, bukan sukses palsu", async () => {
+    state.sessionUser = baseUser({
+      ownershipVerifiedAt: new Date("2026-01-05T00:00:00.000Z"),
+      verificationMethod: "ROBLOX_OIDC",
+    });
+    state.existingAttendance = {
+      id: "att-1",
+      userId: "user-1",
+      periodId: "ep-1",
+      tahap: "AKADEMIK",
+      status: "HADIR",
+      discordUserId: "casis.discord",
+      motivation: "motivasi lama yang singkat",
+      motivationStatus: "REVIEW",
+      roleEligible: false,
+      ownershipStatus: "VERIFIED",
+      createdAt: new Date(),
+    };
+    ensureRoleMock.mockResolvedValueOnce({
+      status: "failed",
+      roleAssigned: false,
+      roleError: "Akun Discord belum bergabung ke server Pusdik.",
+      roleAttempts: 1,
+      discordBound: false,
+    });
+    const res = await POST(post(PUBLIC_BODY));
+    expect(res.status).toBe(200);
+
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(json.roleAssigned).toBe(false);
+    expect(json.roleStatus).toBe("failed");
+    expect(String(json.message)).toContain("role Discord belum terpasang");
+    expect(String(json.message)).not.toContain("telah aktif");
   });
 });
