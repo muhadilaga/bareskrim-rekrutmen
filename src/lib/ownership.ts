@@ -10,10 +10,9 @@
 // ============================================================
 import { createHmac, randomInt } from "node:crypto";
 import { prisma } from "@/lib/prisma";
-import { CONFIG } from "@/lib/constants";
 import { getPinPepper } from "@/lib/exam-pin";
 import { getRobloxProfileDescription, resolveUserByUsername } from "@/lib/roblox";
-import { assignDiscordRoleAndNickname, resolveDiscordMemberExact } from "@/lib/discord-api";
+import { ensureAkademikRole } from "@/lib/akademik-role";
 import { logStudentAction } from "@/lib/audit";
 
 export const BIO_CODE_TTL_MS = 15 * 60_000;
@@ -88,43 +87,17 @@ export async function finalizeOwnershipVerification(params: {
     }
   }
 
-  // Ikat Discord: sumber klaim = Attendance.discordUserId (input casis saat
-  // absen) atau User.discordUsername lama. Resolusi WAJIB eksak; simpan
-  // snowflake. Ikatan yang sudah ada tidak ditimpa diam-diam.
+  // Ikat Discord + pasang role Tahap Akademik lewat satu pintu idempoten.
+  // Hasil percobaan tercatat di Attendance (roleAssignedAt/roleError/
+  // roleAttempts) — kegagalan Discord tidak lagi hilang diam-diam.
   let discordBound = !!user.discordId;
-  let boundUsername = user.discordUsername;
-  const claim = attendance?.discordUserId?.trim() || user.discordUsername?.trim() || null;
-  if (!discordBound && claim && CONFIG.discordBotToken && CONFIG.discordGuildId) {
-    const resolved = await resolveDiscordMemberExact(claim).catch(() => null);
-    if (resolved) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { discordId: resolved.id, discordUsername: resolved.username },
-      });
-      discordBound = true;
-      boundUsername = resolved.username;
-    }
-  }
-
   let roleAssigned = false;
   let roleError: string | null = null;
-  if (attendance?.roleEligible) {
-    if (discordBound && boundUsername && CONFIG.discordBotToken && CONFIG.discordGuildId) {
-      const result = await assignDiscordRoleAndNickname(
-        boundUsername,
-        "Tahap Akademik",
-        `[CASIS] ${user.username}`
-      );
-      roleAssigned = result.ok;
-      roleError = result.ok
-        ? result.nicknameOk
-          ? null
-          : `Role berhasil, tapi nickname gagal diubah: ${result.nicknameMessage}`
-        : result.message;
-    } else if (!discordBound) {
-      roleError =
-        "Akun Discord belum terikat/teresolusi. Pastikan username Discord Anda benar dan sudah bergabung ke server Pusdik.";
-    }
+  if (attendance) {
+    const ensured = await ensureAkademikRole(attendance.id);
+    discordBound = ensured.discordBound;
+    roleAssigned = ensured.roleAssigned;
+    roleError = ensured.roleError;
   }
 
   await logStudentAction({

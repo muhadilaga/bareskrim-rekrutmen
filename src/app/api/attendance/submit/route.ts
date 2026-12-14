@@ -18,6 +18,7 @@ import { evaluateMotivation, verifyCandidateWhitelist } from "@/lib/attendance-e
 import { getRobloxUserSummary } from "@/lib/roblox";
 import { ensureCandidateApplication } from "@/lib/application-service";
 import { finalizeOwnershipVerification, type VerificationMethod } from "@/lib/ownership";
+import { ensureAkademikRole } from "@/lib/akademik-role";
 
 // TASK 03L.2E.4.6 — Satu-satunya unique constraint pada Attendance yang relevan
 // untuk race absensi (prisma/migrations/.../init_v2_baseline/migration.sql:
@@ -354,6 +355,13 @@ export async function POST(req: Request) {
           periodId: period.id,
         }).catch(() => null);
 
+        // Jalur revisi WAJIB menerbitkan role bila revisi membuat casis
+        // layak (bug P1: revisi lolos tapi role tidak pernah diberikan).
+        // ensureAkademikRole idempoten — aman walau finalize sudah jalan.
+        const ensured = await ensureAkademikRole(updatedAttendance.id).catch(() => null);
+        const roleAssigned = ensured?.roleAssigned ?? finalize?.roleAssigned ?? false;
+        const roleError = ensured?.roleError ?? finalize?.roleError ?? null;
+
         const token = await signCasisPortalSession({
           userId: user.id,
           robloxId: Number(user.robloxId || 0),
@@ -363,11 +371,14 @@ export async function POST(req: Request) {
         const response = NextResponse.json({
           ok: true,
           message: evalResult.roleEligible
-            ? "Revisi motivasi berhasil! Motivasi Anda disetujui dan status Tahap Akademik telah aktif. Ambil PIN ujian Anda dari dashboard."
+            ? roleAssigned
+              ? "Revisi motivasi berhasil! Motivasi Anda disetujui, role Tahap Akademik terpasang. Ambil PIN ujian Anda dari dashboard."
+              : `Revisi motivasi berhasil dan disetujui, tetapi role Discord belum terpasang: ${roleError ?? "gagal diproses"}. Gunakan tombol "Coba berikan role lagi" di dashboard atau hubungi instruktur.`
             : "Revisi motivasi tercatat. Motivasi dinilai masih kurang oleh sistem dan dialihkan untuk peninjauan lebih lanjut oleh instruktur di Admin Panel.",
           roleEligible: evalResult.roleEligible,
-          roleAssigned: finalize?.roleAssigned ?? false,
-          roleError: finalize?.roleError ?? null,
+          roleAssigned,
+          roleError,
+          roleStatus: ensured?.status ?? (roleAssigned ? "assigned" : "failed"),
           ownershipStatus: "VERIFIED",
           verificationRequired: false,
           motivationStatus: evalResult.status,
@@ -450,6 +461,7 @@ export async function POST(req: Request) {
           : `Absensi berhasil dicatat. Motivasi Anda dinilai kurang oleh sistem dan dialihkan untuk ditinjau instruktur. ${VERIFY_NEXT_STEP}`,
         roleAssigned: false,
         roleError: null,
+        roleStatus: evalResult.roleEligible ? "pending_verification" : "not_eligible",
         roleEligible: evalResult.roleEligible,
         ownershipStatus: "PENDING",
         verificationRequired: true,
@@ -477,6 +489,10 @@ export async function POST(req: Request) {
       periodId: period.id,
     }).catch(() => null);
 
+    const ensured = await ensureAkademikRole(attendance.id).catch(() => null);
+    const roleAssigned = ensured?.roleAssigned ?? finalize?.roleAssigned ?? false;
+    const roleError = ensured?.roleError ?? finalize?.roleError ?? null;
+
     const token = await signCasisPortalSession({
       userId: user.id,
       robloxId: Number(user.robloxId || 0),
@@ -486,10 +502,13 @@ export async function POST(req: Request) {
     const response = NextResponse.json({
       ok: true,
       message: evalResult.roleEligible
-        ? "Absensi berhasil! Motivasi Anda disetujui dan status Tahap Akademik telah aktif. Ambil PIN ujian Anda dari dashboard."
+        ? roleAssigned
+          ? "Absensi berhasil! Motivasi Anda disetujui, role Tahap Akademik terpasang. Ambil PIN ujian Anda dari dashboard."
+          : `Absensi berhasil dan motivasi Anda disetujui, tetapi role Discord belum terpasang: ${roleError ?? "gagal diproses"}. Gunakan tombol "Coba berikan role lagi" di dashboard atau hubungi instruktur.`
         : "Absensi berhasil dicatat! Motivasi Anda dinilai kurang oleh sistem, sehingga otomatis dialihkan untuk ditinjau lebih lanjut oleh instruktur di Admin Panel.",
-      roleAssigned: finalize?.roleAssigned ?? false,
-      roleError: finalize?.roleError ?? null,
+      roleAssigned,
+      roleError,
+      roleStatus: ensured?.status ?? (roleAssigned ? "assigned" : "failed"),
       roleEligible: evalResult.roleEligible,
       ownershipStatus: "VERIFIED",
       verificationRequired: false,

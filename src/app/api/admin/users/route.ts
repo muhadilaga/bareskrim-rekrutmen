@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { getAdminKey, CONFIG } from "@/lib/constants";
+import { getAdminKey } from "@/lib/constants";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logAdminAction } from "@/lib/audit";
 import { ensureSchema } from "@/lib/init-schema";
-import { assignDiscordRoleAndNickname } from "@/lib/discord-api";
+import { ensureAkademikRole } from "@/lib/akademik-role";
 
 // GET: List semua casis + status absensi + status ujian
 export async function GET(req: Request) {
@@ -54,10 +54,17 @@ export async function GET(req: Request) {
           motivationReason: string | null;
           motivationAttemptCount: number | null;
           roleEligible: boolean | null;
+          roleAssignedAt: Date | null;
+          roleError: string | null;
+          roleAttempts: number | null;
+          ownershipStatus: string | null;
         }>>(Prisma.sql`
           SELECT "id", "motivation", "motivationStatus", "motivationReason",
                  COALESCE("motivationAttemptCount", 1) AS "motivationAttemptCount",
-                 COALESCE("roleEligible", false) AS "roleEligible"
+                 COALESCE("roleEligible", false) AS "roleEligible",
+                 "roleAssignedAt", "roleError",
+                 COALESCE("roleAttempts", 0) AS "roleAttempts",
+                 COALESCE("ownershipStatus", 'PENDING') AS "ownershipStatus"
           FROM "Attendance"
           WHERE "id" IN (${Prisma.join(attendanceIds)})
         `)
@@ -89,7 +96,7 @@ export async function GET(req: Request) {
         discordUsername: u.discordUsername,
         policeGroupRank: u.policeGroupRank,
         attendance: attendance
-          ? { id: attendance.id, discordUserId: attendance.discordUserId, createdAt: attendance.createdAt.toISOString(), motivation: attendanceExtra?.motivation ?? null, motivationStatus: attendanceExtra?.motivationStatus ?? null, motivationReason: attendanceExtra?.motivationReason ?? null, motivationAttemptCount: attendanceExtra?.motivationAttemptCount ?? 1, roleEligible: attendanceExtra?.roleEligible ?? false }
+          ? { id: attendance.id, discordUserId: attendance.discordUserId, createdAt: attendance.createdAt.toISOString(), motivation: attendanceExtra?.motivation ?? null, motivationStatus: attendanceExtra?.motivationStatus ?? null, motivationReason: attendanceExtra?.motivationReason ?? null, motivationAttemptCount: attendanceExtra?.motivationAttemptCount ?? 1, roleEligible: attendanceExtra?.roleEligible ?? false, roleAssignedAt: attendanceExtra?.roleAssignedAt ? new Date(attendanceExtra.roleAssignedAt).toISOString() : null, roleError: attendanceExtra?.roleError ?? null, roleAttempts: attendanceExtra?.roleAttempts ?? 0, ownershipStatus: attendanceExtra?.ownershipStatus ?? "PENDING", roleStatus: !(attendanceExtra?.roleEligible ?? false) ? "not_eligible" : attendanceExtra?.roleAssignedAt ? "assigned" : (attendanceExtra?.ownershipStatus ?? "PENDING") !== "VERIFIED" ? "pending_verification" : "failed" }
           : null,
         attempt: attempt
           ? { id: attempt.id, startedAt: attempt.startedAt.toISOString(), submittedAt: attempt.submittedAt?.toISOString() ?? null }
@@ -244,38 +251,37 @@ export async function PATCH(req: Request) {
       },
     });
 
+    // Penerbitan role lewat satu pintu idempoten yang sama dengan jalur
+    // casis: tercatat (roleAssignedAt/roleError/roleAttempts), retry
+    // terbatas untuk kegagalan transien, dan hanya untuk casis yang
+    // kepemilikannya terverifikasi (Fase 1).
     let roleAssigned = false;
     let roleError: string | null = null;
-    if (roleEligible === true && updated.discordUserId && updated.user?.username) {
-      if (CONFIG.discordBotToken && CONFIG.discordGuildId) {
-        try {
-          const res = await assignDiscordRoleAndNickname(
-            updated.discordUserId,
-            "Tahap Akademik",
-            `[CASIS] ${updated.user.username}`
-          );
-          roleAssigned = res.ok;
-          if (!res.ok) roleError = res.message;
-        } catch (err: any) {
-          roleError = err?.message;
-        }
-      }
+    let roleStatus: string | null = null;
+    if (roleEligible === true) {
+      const ensured = await ensureAkademikRole(updated.id).catch((err: any) => null);
+      roleAssigned = ensured?.roleAssigned ?? false;
+      roleError = ensured?.roleError ?? "Gagal memproses pemberian role.";
+      roleStatus = ensured?.status ?? "failed";
     }
 
     await logAdminAction({
       action: "OVERRIDE_MOTIVASI_CASIS",
       target: updated.user?.username ?? attendanceId,
-      detail: { motivationStatus, roleEligible, motivationReason, roleAssigned, roleError },
+      detail: { motivationStatus, roleEligible, motivationReason, roleAssigned, roleError, roleStatus },
     });
 
     return NextResponse.json({
       ok: true,
       message: roleEligible
-        ? "Status motivasi casis berhasil disetujui & role Tahap Akademik telah diperbarui."
+        ? roleAssigned
+          ? "Status motivasi casis berhasil disetujui & role Tahap Akademik terpasang."
+          : `Status motivasi casis berhasil disetujui, tetapi role Discord belum terpasang: ${roleError}`
         : "Status motivasi dan kelayakan akademik casis berhasil diperbarui.",
       attendance: updated,
       roleAssigned,
       roleError,
+      roleStatus,
     });
   } catch (error) {
     console.error("Admin patch casis error:", error);

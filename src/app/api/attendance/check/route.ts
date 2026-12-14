@@ -210,6 +210,16 @@ export async function GET(req: Request) {
             motivationAttemptCount: attendance.motivationAttemptCount,
             roleEligible: attendance.roleEligible,
             ownershipStatus: attendance.ownershipStatus,
+            roleAssignedAt: attendance.roleAssignedAt?.toISOString() ?? null,
+            roleError: attendance.roleError,
+            roleAttempts: attendance.roleAttempts,
+            roleStatus: !attendance.roleEligible
+              ? "not_eligible"
+              : attendance.roleAssignedAt
+                ? "assigned"
+                : attendance.ownershipStatus !== "VERIFIED"
+                  ? "pending_verification"
+                  : "failed",
             pinIssued:
               sessionUser && targetUser && sessionUser.id === targetUser.id
                 ? !!attendance.examPinHash
