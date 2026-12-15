@@ -22,6 +22,10 @@ export interface SessionPayload extends JWTPayload {
   authVersion?: number;
   authMethod?: string;
   isOwnershipVerified?: boolean;
+  // Fase 1: versi sesi user saat token diterbitkan. getSessionUser menolak
+  // token yang `sv`-nya tidak sama dengan User.sessionVersion saat ini,
+  // sehingga admin bisa mencabut sesi per-user dengan menaikkan versinya.
+  sv?: number;
 }
 
 /** Predikat trusted: authVersion=2 + (ROBLOX_OIDC atau CASIS_PORTAL) + ownership verified. */
@@ -38,14 +42,22 @@ export function isTrustedSession(payload: SessionPayload | null | undefined): bo
 // cookie legacy (createSessionCookie) DIHAPUS dari modul ini. Jalur penerbitan
 // sesi resmi adalah signTrustedSession (OAuth) dan signCasisPortalSession (Portal Casis).
 
+/** Masa berlaku sesi portal terverifikasi (keputusan Fase 1: 12 jam). */
+export const CASIS_PORTAL_SESSION_SECONDS = 60 * 60 * 12;
+
 /** Sesi TRUSTED v2 — HANYA dipanggil setelah verifikasi Roblox OIDC sukses. */
-export async function signTrustedSession(payload: { userId: string; robloxId: number }): Promise<string> {
+export async function signTrustedSession(payload: {
+  userId: string;
+  robloxId: number;
+  sessionVersion?: number;
+}): Promise<string> {
   return new SignJWT({
     userId: payload.userId,
     robloxId: payload.robloxId,
     authVersion: 2,
     authMethod: "ROBLOX_OIDC",
     isOwnershipVerified: true,
+    sv: payload.sessionVersion ?? 1,
   })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
@@ -53,18 +65,28 @@ export async function signTrustedSession(payload: { userId: string; robloxId: nu
     .sign(getSecret());
 }
 
-/** Sesi Portal Casis v2 — Diterbitkan saat casis absen / verifikasi di portal casis. */
-export async function signCasisPortalSession(payload: { userId: string; robloxId?: number }): Promise<string> {
+/**
+ * Sesi Portal Casis v2 — HANYA diterbitkan setelah kepemilikan akun Roblox
+ * terbukti (OAuth OIDC / bio-code / verifikasi PIN atas PIN yang diterbitkan
+ * pasca-verifikasi). Absensi publik tanpa verifikasi TIDAK boleh memanggil
+ * fungsi ini (Fase 1 K-1). Masa berlaku 12 jam.
+ */
+export async function signCasisPortalSession(payload: {
+  userId: string;
+  robloxId?: number;
+  sessionVersion?: number;
+}): Promise<string> {
   return new SignJWT({
     userId: payload.userId,
     robloxId: payload.robloxId ?? 0,
     authVersion: 2,
     authMethod: "CASIS_PORTAL",
     isOwnershipVerified: true,
+    sv: payload.sessionVersion ?? 1,
   })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime("24h")
+    .setExpirationTime("12h")
     .sign(getSecret());
 }
 
@@ -86,8 +108,12 @@ export async function verifyTrustedSessionToken(token: string): Promise<SessionP
 }
 
 /** Cookie sesi TRUSTED — hanya untuk hasil verifikasi Roblox OIDC. */
-export async function createTrustedSessionCookie(userId: string, robloxId: number): Promise<void> {
-  const token = await signTrustedSession({ userId, robloxId });
+export async function createTrustedSessionCookie(
+  userId: string,
+  robloxId: number,
+  sessionVersion?: number
+): Promise<void> {
+  const token = await signTrustedSession({ userId, robloxId, sessionVersion });
   cookies().set(COOKIE_NAME, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -97,26 +123,33 @@ export async function createTrustedSessionCookie(userId: string, robloxId: numbe
   });
 }
 
-/** Pasang cookie sesi casis portal ke NextResponse. */
+/**
+ * Pasang cookie sesi casis portal ke NextResponse. SATU-SATUNYA jalur
+ * penerbitan cookie sesi casis (minor 8): maxAge selalu = masa berlaku JWT.
+ */
 export function attachCasisSessionCookie(response: NextResponse, token: string): void {
   response.cookies.set(COOKIE_NAME, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: 60 * 60 * 24, // 24 jam
+    maxAge: CASIS_PORTAL_SESSION_SECONDS, // 12 jam = exp JWT
   });
 }
 
 /** Cookie sesi CASIS_PORTAL langsung via next/headers cookies(). */
-export async function createCasisPortalSessionCookie(userId: string, robloxId?: number): Promise<string> {
-  const token = await signCasisPortalSession({ userId, robloxId });
+export async function createCasisPortalSessionCookie(
+  userId: string,
+  robloxId?: number,
+  sessionVersion?: number
+): Promise<string> {
+  const token = await signCasisPortalSession({ userId, robloxId, sessionVersion });
   cookies().set(COOKIE_NAME, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: 60 * 60 * 24, // 24 jam
+    maxAge: CASIS_PORTAL_SESSION_SECONDS, // 12 jam = exp JWT
   });
   return token;
 }
@@ -153,7 +186,38 @@ export async function getSessionUser(req?: Request) {
   }
   const payload = await verifyTrustedSessionToken(token);
   if (!payload) return null;
-  return prisma.user.findUnique({ where: { id: payload.userId } });
+  const user = await prisma.user.findUnique({ where: { id: payload.userId } });
+  if (!user || user.deletedAt) return null;
+  // Fase 1: pencabutan sesi per-user. Token tanpa klaim `sv` (pra-Fase 1)
+  // atau dengan versi lama ditolak — rotasi JWT_SECRET Fase 0 sudah
+  // mematikan token lama, ini lapisan pencabutan berikutnya.
+  if (typeof payload.sv !== "number" || payload.sv !== user.sessionVersion) {
+    return null;
+  }
+  // Sesi portal hanya sah bila kepemilikan benar-benar terverifikasi di DB
+  // (klaim JWT saja tidak cukup). Sesi OIDC menandai ownershipVerifiedAt
+  // pada callback, jadi kedua jalur konsisten.
+  if (!user.ownershipVerifiedAt) return null;
+  return user;
 }
 
 export const SESSION_COOKIE = COOKIE_NAME;
+
+/** Kepemilikan akun Roblox terbukti (OAuth OIDC / bio-code / staf manual). */
+export function isOwnershipVerified(user: { ownershipVerifiedAt?: Date | null } | null | undefined): boolean {
+  return !!user?.ownershipVerifiedAt;
+}
+
+/**
+ * Cabut semua sesi seorang user: naikkan sessionVersion sehingga seluruh
+ * JWT lama (klaim `sv` lama) ditolak getSessionUser. Dipakai admin untuk
+ * akun yang dicurigai terimpersonasi.
+ */
+export async function revokeUserSessions(userId: string): Promise<number> {
+  const updated = await prisma.user.update({
+    where: { id: userId },
+    data: { sessionVersion: { increment: 1 } },
+    select: { sessionVersion: true },
+  });
+  return updated.sessionVersion;
+}

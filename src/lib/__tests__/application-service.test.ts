@@ -15,12 +15,13 @@ import {
   INPUT_LIMITS,
 } from "@/lib/application-service";
 
+// Path relatif terhadap file test ini (M-3: portabel di semua mesin).
 const SERVICE_SRC = readFileSync(
-  "D:/Dev/Projects/bareskrim-rekrutmen-v2/src/lib/application-service.ts",
+  new URL("../application-service.ts", import.meta.url),
   "utf-8"
 );
 const ROUTE_SRC = readFileSync(
-  "D:/Dev/Projects/bareskrim-rekrutmen-v2/src/app/api/applications/route.ts",
+  new URL("../../app/api/applications/route.ts", import.meta.url),
   "utf-8"
 );
 

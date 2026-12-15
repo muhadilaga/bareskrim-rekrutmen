@@ -424,7 +424,7 @@ Semua route dalam `PROTECTED_PREFIXES` memerlukan session admin valid, kecuali y
 
 > **PERINGATAN KEAMANAN — AdminKey Fallback Hardcoded**
 >
-> `ADMIN_KEY_FALLBACK` bernilai `'AdminBareskrim2026'` masih hardcoded di `constants.ts`. Ini adalah risiko keamanan serius. Diperlukan task terpisah untuk:
+> `ADMIN_KEY_FALLBACK` bernilai `'<ADMIN_KEY_FALLBACK_LAMA_DIHAPUS>'` masih hardcoded di `constants.ts`. Ini adalah risiko keamanan serius. Diperlukan task terpisah untuk:
 > 1. Menghapus fallback hardcoded
 > 2. Menerapkan prinsip fail-closed — jika environment variable tidak diset, admin auth harus **gagal** (bukan fallback ke nilai default)
 > 3. Rotasi key yang mungkin sudah terekspos

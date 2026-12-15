@@ -70,6 +70,10 @@ const USER_ROW = {
   username: "TrustedUser",
   displayName: "Trusted User",
   matraBlocked: false,
+  sessionVersion: 1,
+  ownershipVerifiedAt: new Date("2026-01-05T00:00:00.000Z"),
+  verificationMethod: "ROBLOX_OIDC",
+  discordId: null,
   policeGroupRankNumber: 5,
 };
 

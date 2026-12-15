@@ -105,15 +105,15 @@ export async function verifyCandidateWhitelist(robloxUsername: string): Promise<
     };
   }
 
-  // 3. Cek User dan Application (daftar casis yang sudah ada sebelumnya)
+  // 3. Cek User dan Application (daftar casis yang sudah ada sebelumnya).
+  // Fase 1 (K-1): resolusi identitas HANYA username Roblox eksak
+  // (case-insensitive). Pencocokan displayName/discordUsername dihapus —
+  // displayName tidak unik dan discordUsername bisa dimiliki orang lain;
+  // keduanya membuka jalur impersonasi.
   const [existingUser, existingApp] = await Promise.all([
     prisma.user.findFirst({
       where: {
-        OR: [
-          { username: { equals: trimmed, mode: "insensitive" } },
-          { displayName: { equals: trimmed, mode: "insensitive" } },
-          { discordUsername: { equals: trimmed, mode: "insensitive" } },
-        ],
+        username: { equals: trimmed, mode: "insensitive" },
         deletedAt: null,
       },
     }),
@@ -122,7 +122,6 @@ export async function verifyCandidateWhitelist(robloxUsername: string): Promise<
         OR: [
           { robloxUsernameKey: lowerKey },
           { robloxUsername: { equals: trimmed, mode: "insensitive" } },
-          { discordId: { equals: trimmed, mode: "insensitive" } },
         ],
         deletedAt: null,
       },

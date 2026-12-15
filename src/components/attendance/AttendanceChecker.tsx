@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { VerificationPanel } from "./VerificationPanel";
 
 interface AttendanceRecord {
   id: string;
@@ -11,7 +12,11 @@ interface AttendanceRecord {
   motivationReason?: string | null;
   motivationAttemptCount?: number;
   roleEligible?: boolean;
-  examPin?: string | null;
+  roleStatus?: string | null;
+  roleError?: string | null;
+  roleAssignedAt?: string | null;
+  ownershipStatus?: string | null;
+  pinIssued?: boolean | null;
   createdAt: string;
 }
 
@@ -42,7 +47,10 @@ export function AttendanceChecker() {
     ok: boolean;
     message: string;
     roleEligible?: boolean;
-    examPin?: string | null;
+    roleStatus?: string | null;
+    roleError?: string | null;
+    ownershipStatus?: string | null;
+    verificationRequired?: boolean;
     motivationStatus?: string;
   } | null>(null);
 
@@ -146,7 +154,10 @@ export function AttendanceChecker() {
           ok: true,
           message: json.message,
           roleEligible: json.roleEligible,
-          examPin: json.examPin || json.attendance?.examPin || null,
+          roleStatus: json.roleStatus ?? null,
+          roleError: json.roleError ?? null,
+          ownershipStatus: json.ownershipStatus ?? json.attendance?.ownershipStatus ?? null,
+          verificationRequired: json.verificationRequired,
           motivationStatus: json.motivationStatus,
         });
         if (json.attendance) {
@@ -547,28 +558,15 @@ export function AttendanceChecker() {
               {feedback.ok ? "✓ Status Absensi" : "⚠️ Perhatian"}
             </p>
             <p style={{ margin: "4px 0 0" }}>{feedback.message}</p>
-            {feedback.ok && feedback.roleEligible && (
+            {feedback.ok && (
               <div className="mt-3 pt-3 border-t border-white/10 flex flex-col gap-2">
-                {feedback.examPin && (
-                  <div style={{
-                    background: "rgba(181, 34, 40, 0.2)",
-                    border: "1px solid rgba(181, 34, 40, 0.5)",
-                    borderRadius: "6px",
-                    padding: "10px 14px",
-                    textAlign: "center",
-                    marginBottom: "4px"
-                  }}>
-                    <span style={{ fontSize: "10px", letterSpacing: "0.12em", color: "var(--casis-gold)", display: "block", textTransform: "uppercase", fontWeight: 700 }}>
-                      PIN UJIAN CASIS ANDA (TAHAP AKADEMIK)
-                    </span>
-                    <strong style={{ fontSize: "24px", letterSpacing: "0.25em", color: "#ffffff", display: "block", margin: "4px 0", fontFamily: "monospace" }}>
-                      {feedback.examPin}
-                    </strong>
-                    <span style={{ fontSize: "11px", color: "var(--casis-muted)" }}>
-                      Simpan PIN 6 digit ini untuk verifikasi masuk ke ruang Ujian.
-                    </span>
-                  </div>
-                )}
+                <VerificationPanel
+                  username={casisProfile?.username || robloxUsername.trim()}
+                  ownershipStatus={feedback.ownershipStatus ?? attendanceData?.ownershipStatus}
+                  roleEligible={feedback.roleEligible ?? attendanceData?.roleEligible}
+                  roleStatus={feedback.roleStatus ?? attendanceData?.roleStatus}
+                  roleError={feedback.roleError ?? attendanceData?.roleError}
+                />
                 <div className="flex flex-wrap gap-2">
                   <Link href="/dashboard" className="attendance-submit-btn" style={{ marginTop: 0, textDecoration: "none", minHeight: "40px", fontSize: "11px", padding: "8px 14px" }}>
                     Ke Dashboard Casis →
@@ -580,6 +578,17 @@ export function AttendanceChecker() {
               </div>
             )}
           </div>
+        )}
+
+        {/* Panel verifikasi untuk casis yang sudah absen (sesi terdeteksi) */}
+        {attended && attendanceData && !feedback && (
+          <VerificationPanel
+            username={casisProfile?.username || robloxUsername.trim()}
+            ownershipStatus={attendanceData.ownershipStatus}
+            roleEligible={attendanceData.roleEligible}
+            roleStatus={attendanceData.roleStatus}
+            roleError={attendanceData.roleError}
+          />
         )}
 
         {/* Form Absensi Casis */}
@@ -607,7 +616,7 @@ export function AttendanceChecker() {
                 required
                 value={discordUsername}
                 onChange={(e) => setDiscordUsername(e.target.value)}
-                placeholder="Contoh: ares#1234 atau ares_discord"
+                placeholder="Contoh: ares_discord (username Discord, tanpa #1234)"
               />
             </div>
 
@@ -801,26 +810,13 @@ export function AttendanceChecker() {
                       </div>
                     </div>
 
-                    {checkResult.attendance.examPin && (
-                      <div style={{
-                        background: "rgba(181, 34, 40, 0.2)",
-                        border: "1px solid rgba(181, 34, 40, 0.5)",
-                        borderRadius: "6px",
-                        padding: "10px 14px",
-                        textAlign: "center",
-                        marginTop: "12px"
-                      }}>
-                        <span style={{ fontSize: "10px", letterSpacing: "0.12em", color: "var(--casis-gold)", display: "block", textTransform: "uppercase", fontWeight: 700 }}>
-                          PIN UJIAN CASIS ANDA (TAHAP AKADEMIK)
-                        </span>
-                        <strong style={{ fontSize: "24px", letterSpacing: "0.25em", color: "#ffffff", display: "block", margin: "4px 0", fontFamily: "monospace" }}>
-                          {checkResult.attendance.examPin}
-                        </strong>
-                        <span style={{ fontSize: "11px", color: "var(--casis-muted)" }}>
-                          Gunakan PIN ini untuk verifikasi masuk ke ruang Ujian.
-                        </span>
-                      </div>
-                    )}
+                    <VerificationPanel
+                      username={checkResult.user?.username || checkUsername.trim() || robloxUsername.trim()}
+                      ownershipStatus={checkResult.attendance.ownershipStatus}
+                      roleEligible={checkResult.attendance.roleEligible}
+                      roleStatus={checkResult.attendance.roleStatus}
+                      roleError={checkResult.attendance.roleError}
+                    />
 
                     <div className="flex flex-col sm:flex-row gap-2 mt-4 pt-3 border-t border-white/10">
                       {checkResult.attendance.roleEligible ? (

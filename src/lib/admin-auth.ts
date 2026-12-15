@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 import { cookies } from "next/headers";
 import { CONFIG, getAdminKey, getJwtSecret } from "@/lib/constants";
@@ -31,7 +32,18 @@ function parseCookieValue(cookieHeader: string | null, name: string): string | n
 }
 
 export function isAdminKeyValid(adminKey: string | null): boolean {
-  return !!adminKey && adminKey === getAdminKey();
+  if (!adminKey) return false;
+  let expected: string;
+  try {
+    expected = getAdminKey();
+  } catch {
+    // ADMIN_KEY belum dikonfigurasi -> fail-closed (tidak ada kunci yang valid).
+    return false;
+  }
+  // Bandingkan hash kedua sisi secara constant-time (M-4).
+  const a = createHash("sha256").update(adminKey).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
 }
 
 export async function signVerifiedAdminSession(payload: VerifiedAdminPayload): Promise<string> {
@@ -162,13 +174,17 @@ export async function verifyAdminKeyAndDiscordStaff(discordUsername: string): Pr
 
   const members = (await res.json().catch(() => [])) as DiscordMemberSearchResult[];
   const lower = clean.toLowerCase();
+  // M-4: WAJIB cocok username/nick eksak. Fallback members[0] dihapus —
+  // pencarian parsial tidak boleh mengikat sesi admin ke orang yang salah.
   const member =
     members.find((item) => item.user?.username?.toLowerCase() === lower) ??
-    members.find((item) => item.nick?.toLowerCase() === lower) ??
-    members[0];
+    members.find((item) => item.nick?.toLowerCase() === lower);
 
   if (!member?.user?.id || !member.roles) {
-    return { ok: false, message: `Member Discord "${discordUsername}" tidak ditemukan.` };
+    return {
+      ok: false,
+      message: `Member Discord "${discordUsername}" tidak ditemukan (wajib username eksak atau login OAuth Discord).`,
+    };
   }
 
   if (!member.roles.includes(STAFF_ROLE_ID)) {

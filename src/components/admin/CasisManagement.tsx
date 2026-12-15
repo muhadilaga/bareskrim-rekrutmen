@@ -17,7 +17,7 @@ interface CasisUser {
   avatarUrl: string | null;
   discordUsername: string | null;
   policeGroupRank: string | null;
-  attendance: { id: string; discordUserId: string | null; createdAt: string; motivation: string | null; motivationStatus: string | null; motivationReason: string | null; motivationAttemptCount: number; roleEligible: boolean } | null;
+  attendance: { id: string; discordUserId: string | null; createdAt: string; motivation: string | null; motivationStatus: string | null; motivationReason: string | null; motivationAttemptCount: number; roleEligible: boolean; roleAssignedAt?: string | null; roleError?: string | null; roleAttempts?: number; ownershipStatus?: string; roleStatus?: string } | null;
   attempt: { id: string; startedAt: string; submittedAt: string | null } | null;
   status: "belum_absen" | "sudah_absen" | "sedang_mengerjakan" | "selesai";
 }
@@ -61,7 +61,27 @@ export function CasisManagement({ headers, onDeleted }: CasisManagementProps) {
     saving: boolean;
     customReason: string;
   } | null>(null);
+  const [roleRetryBusy, setRoleRetryBusy] = useState<string | null>(null);
   const toast = useToastContext();
+
+  async function retryRole(attendanceId?: string) {
+    setRoleRetryBusy(attendanceId ?? "__all__");
+    try {
+      const res = await fetch("/api/admin/attendance/role/retry", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(attendanceId ? { attendanceId } : { all: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message ?? "Gagal memberi ulang role.");
+      toast.success(json.message ?? "Pemberian role diproses.");
+      await loadUsers();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gagal memberi ulang role.");
+    } finally {
+      setRoleRetryBusy(null);
+    }
+  }
 
   async function overrideMotivation(
     attendanceId: string,
@@ -228,6 +248,10 @@ export function CasisManagement({ headers, onDeleted }: CasisManagementProps) {
   const sudahSelesai = users.filter((u) => u.status === "selesai");
   const sudahAbsen = users.filter((u) => u.status === "sudah_absen");
   const belumAbsen = users.filter((u) => u.status === "belum_absen");
+  // Layak role tapi role Discord belum terpasang (gagal tercatat di DB).
+  const roleGagal = users.filter(
+    (u) => u.attendance?.roleEligible && u.attendance.roleStatus === "failed"
+  );
 
   return (
     <article className="panel-card !p-6 sm:!p-8">
@@ -295,6 +319,55 @@ export function CasisManagement({ headers, onDeleted }: CasisManagementProps) {
           <small>jawaban terkumpul</small>
         </div>
       </div>
+
+      {/* Layak tapi role gagal */}
+      {roleGagal.length > 0 && (
+        <div className="mt-8 border-t border-[var(--border)] pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">Layak tapi Role Gagal ({roleGagal.length})</h3>
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                Casis lolos Tahap Akademik tetapi role Discord belum terpasang. Beri ulang
+                setelah memastikan casis sudah bergabung ke server Discord.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => retryRole()}
+              disabled={roleRetryBusy !== null}
+              className="outline-button !min-h-[42px] px-4 text-xs font-semibold shrink-0"
+            >
+              {roleRetryBusy === "__all__" ? "Memproses..." : "Beri Role Ulang (Semua)"}
+            </button>
+          </div>
+          <div className="mt-4 flex flex-col gap-2">
+            {roleGagal.map((u) => (
+              <div
+                key={u.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--border)] px-4 py-2.5 text-xs"
+              >
+                <div>
+                  <strong>{u.username}</strong>
+                  <span className="text-[var(--muted)]">
+                    {" "}· Discord: {u.attendance?.discordUserId ?? u.discordUsername ?? "-"} · percobaan: {u.attendance?.roleAttempts ?? 0}
+                  </span>
+                  {u.attendance?.roleError && (
+                    <div className="text-[#d87575]">{u.attendance.roleError}</div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => u.attendance && retryRole(u.attendance.id)}
+                  disabled={roleRetryBusy !== null}
+                  className="outline-button !min-h-[36px] px-3 text-xs font-semibold shrink-0"
+                >
+                  {roleRetryBusy === u.attendance?.id ? "Memproses..." : "Beri Role Lagi"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Belum Absen */}
       <div className="mt-8 border-t border-[var(--border)] pt-6">

@@ -65,6 +65,17 @@ model User {
   bannedGroupIds     Json? // array Int dari grup matra terlarang (jika tidak kosong => diblokir)
   matraBlocked       Boolean @default(false)
 
+  // Fase 1 anti-impersonasi (aditif, 14 Des 2026):
+  // Bukti kepemilikan akun Roblox. Null = belum terverifikasi (PENDING) —
+  // sesi portal, PIN ujian, dan role Discord hanya diterbitkan setelah terisi.
+  ownershipVerifiedAt DateTime?
+  verificationMethod  String? // "ROBLOX_OIDC" | "ROBLOX_BIO_CODE" | "STAFF_MANUAL"
+  // Versi sesi: JWT membawa klaim `sv`; menaikkan nilai ini mencabut semua
+  // sesi lama user tersebut (sessionVersion mismatch -> sesi ditolak).
+  sessionVersion      Int @default(1)
+  // Snowflake Discord hasil resolusi API (bukan string mentah dari input).
+  discordId           String?
+
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   deletedAt   DateTime?
@@ -72,6 +83,7 @@ model User {
   attempts   ExamAttempt[]
   attendances Attendance[]
   applications Application[]
+  ownershipChallenges OwnershipChallenge[]
 
   @@index([username])
   @@index([deletedAt])
@@ -253,6 +265,28 @@ model Attendance {
   motivationReason String?
   motivationAttemptCount Int @default(1)
   roleEligible  Boolean  @default(false)
+
+  // Fase 1 anti-impersonasi (aditif, 14 Des 2026):
+  // PENDING = absensi tercatat tanpa bukti kepemilikan (tanpa sesi/PIN/role).
+  // VERIFIED = kepemilikan Roblox terbukti; hak ujian boleh diterbitkan.
+  ownershipStatus String @default("PENDING") // PENDING | VERIFIED
+  // PIN ujian acak per kandidat+periode, disimpan HANYA sebagai hash
+  // HMAC-SHA256(PIN_PEPPER, "{userId}:{periodId}:{pin}"). PIN mentah tidak
+  // pernah disimpan dan hanya ditampilkan sekali saat diterbitkan.
+  examPinHash        String?
+  examPinIssuedAt    DateTime?
+  examPinExpiresAt   DateTime?
+  examPinAttempts    Int @default(0)
+  examPinLockedUntil DateTime?
+
+  // Status pemberian role Discord Tahap Akademik (aditif, 14 Des 2026):
+  // roleEligible = layak; kolom ini mencatat hasil percobaan pemberian role
+  // agar kegagalan Discord terlihat staf dan bisa di-retry (bukan hilang
+  // diam-diam). roleAssignedAt terisi = role terkonfirmasi terpasang.
+  roleAssignedAt DateTime?
+  roleError      String?
+  roleAttempts   Int @default(0)
+
   createdAt     DateTime @default(now())
   deletedAt     DateTime?
 
@@ -414,5 +448,29 @@ model OAuthState {
   createdAt    DateTime  @default(now())
 
   @@index([expiresAt])
+}
+
+// ------------------------------------------------------------
+// Tantangan verifikasi kepemilikan via bio Roblox (Fase 1).
+// Kode 8 karakter ditempel casis di deskripsi profil Roblox;
+// server membaca profil publik dan mencocokkan. Kode disimpan
+// sebagai hash HMAC, sekali pakai, kedaluwarsa 15 menit,
+// maks 5 percobaan cek.
+// ------------------------------------------------------------
+model OwnershipChallenge {
+  id         String    @id @default(cuid())
+  robloxId   BigInt
+  userId     String?
+  codeHash   String
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([robloxId])
+  @@index([expiresAt])
+  @@index([userId])
 }
 

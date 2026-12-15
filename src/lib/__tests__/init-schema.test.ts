@@ -11,8 +11,9 @@ vi.mock("@/lib/prisma", () => ({
   prisma: mockPrisma,
 }));
 
+// Path relatif terhadap file test ini (M-3: portabel di semua mesin).
 const INIT_SCHEMA_SRC = readFileSync(
-  "D:/Dev/Projects/bareskrim-rekrutmen-v2/src/lib/init-schema.ts",
+  new URL("../init-schema.ts", import.meta.url),
   "utf-8"
 );
 
@@ -198,7 +199,7 @@ describe("static — tidak ada jalur DDL di aplikasi V2", () => {
 
   it("runtime-settings.ts no longer auto-creates RuntimeSetting table (DDL removed)", () => {
     const rs = readFileSync(
-      "D:/Dev/Projects/bareskrim-rekrutmen-v2/src/lib/runtime-settings.ts",
+      new URL("../runtime-settings.ts", import.meta.url),
       "utf-8"
     );
     expect(rs).not.toMatch(/CREATE TABLE/i);
@@ -207,7 +208,10 @@ describe("static — tidak ada jalur DDL di aplikasi V2", () => {
 
   it("migration.sql (TASK 03F) is additive-only: no DROP/TRUNCATE/DELETE", () => {
     const sql = readFileSync(
-      "D:/Dev/Projects/bareskrim-rekrutmen-v2/prisma/migrations/20261002000000_init_v2_baseline/migration.sql",
+      new URL(
+        "../../../prisma/migrations/20261002000000_init_v2_baseline/migration.sql",
+        import.meta.url
+      ),
       "utf-8"
     );
     expect(sql).not.toMatch(/\bDROP\b/i);

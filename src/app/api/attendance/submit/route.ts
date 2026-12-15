@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { CONFIG } from "@/lib/constants";
 import { logStudentAction } from "@/lib/audit";
 import { clientIp, createRateLimiter, userSubmitLimiter } from "@/lib/rate-limit";
-import { SESSION_COOKIE, getSessionUser, signCasisPortalSession } from "@/lib/auth";
-import { assignDiscordRoleAndNickname } from "@/lib/discord-api";
+import { getSessionUser, signCasisPortalSession, attachCasisSessionCookie } from "@/lib/auth";
+import { validateDiscordInput } from "@/lib/discord-api";
 import {
   requireCurrentCandidateEligibility,
   assertEligibilityStillValid,
@@ -18,7 +17,8 @@ import {
 import { evaluateMotivation, verifyCandidateWhitelist } from "@/lib/attendance-eval";
 import { getRobloxUserSummary } from "@/lib/roblox";
 import { ensureCandidateApplication } from "@/lib/application-service";
-import { generateCandidateExamPin } from "@/lib/exam-service";
+import { finalizeOwnershipVerification, type VerificationMethod } from "@/lib/ownership";
+import { ensureAkademikRole } from "@/lib/akademik-role";
 
 // TASK 03L.2E.4.6 — Satu-satunya unique constraint pada Attendance yang relevan
 // untuk race absensi (prisma/migrations/.../init_v2_baseline/migration.sql:
@@ -33,6 +33,21 @@ const ATTENDANCE_UNIQUE_CONFLICTS: readonly ExpectedUniqueConstraint[] = [
 
 const ipLimiter = createRateLimiter({ windowMs: 60_000, max: 3 });
 
+const VERIFY_NEXT_STEP =
+  "Absensi Anda tercatat. Untuk menerima PIN ujian, verifikasi kepemilikan akun Roblox Anda (tombol Verifikasi dengan Roblox atau kode bio) di dashboard.";
+
+/**
+ * POST /api/attendance/submit
+ *
+ * Fase 1 (K-1): "mencatat absensi" dipisahkan dari "menerbitkan hak".
+ * - Jalur publik (tanpa sesi terverifikasi): absensi tercatat PENDING.
+ *   Respons TIDAK berisi PIN, TIDAK memasang cookie sesi, TIDAK memasang
+ *   role Discord, dan TIDAK menimpa data Discord user yang sudah ada.
+ *   Input Discord hanya disimpan sebagai klaim di baris absensi.
+ * - Jalur sesi terverifikasi (getSessionUser menjamin ownershipVerifiedAt):
+ *   absensi VERIFIED, Discord diikat via resolusi eksak, role dipasang,
+ *   sesi portal 12 jam diterbitkan. PIN diambil terpisah via POST /api/exam/pin.
+ */
 export async function POST(req: Request) {
   const limited = ipLimiter.check(clientIp(req));
   if (!limited.ok) {
@@ -48,7 +63,7 @@ export async function POST(req: Request) {
 
     const robloxUsernameInput =
       typeof body.robloxUsername === "string" ? body.robloxUsername.trim() : null;
-    const discordUserId =
+    const discordRaw =
       typeof body.discordUsername === "string"
         ? body.discordUsername.trim()
         : typeof body.discordUserId === "string"
@@ -62,12 +77,15 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, message: "Unauthorized" }, { status: 401 });
     }
 
-    if (!discordUserId) {
-      return NextResponse.json(
-        { ok: false, message: "Username Discord wajib diisi" },
-        { status: 400 }
-      );
+    // Minor 9: format Discord divalidasi sebelum menyentuh DB/API.
+    const discordCheck = validateDiscordInput(discordRaw ?? "");
+    if (!discordCheck.ok) {
+      return NextResponse.json({ ok: false, message: discordCheck.message }, { status: 400 });
     }
+    const discordClaim = discordCheck.value;
+
+    // getSessionUser hanya mengembalikan user terverifikasi (sv + ownership).
+    const verified = !!sessionUser;
 
     let user = sessionUser;
     let period: { id: string; isAttendanceOpen: boolean; isExamOpen?: boolean; name?: string; recruitmentPeriodId?: string | null };
@@ -93,7 +111,7 @@ export async function POST(req: Request) {
 
       period = ctx.examPeriod;
     } else {
-      // Alur portal publik absensi casis dengan username Roblox
+      // Alur portal publik: catat absensi PENDING tanpa menerbitkan hak.
       const whitelistCheck = await verifyCandidateWhitelist(robloxUsernameInput!);
       if (!whitelistCheck.allowed) {
         return NextResponse.json(
@@ -102,20 +120,12 @@ export async function POST(req: Request) {
         );
       }
 
-      // Dapatkan atau buat entitas user
+      // Dapatkan atau buat entitas user. Data Discord user yang SUDAH ADA
+      // tidak pernah ditimpa dari jalur publik (K-1).
       if (whitelistCheck.user) {
-        const candidateUser = whitelistCheck.user;
-        if (discordUserId && candidateUser.discordUsername !== discordUserId) {
-          user = await prisma.user.update({
-            where: { id: candidateUser.id },
-            data: { discordUsername: discordUserId },
-          });
-        } else {
-          user = candidateUser;
-        }
+        user = whitelistCheck.user;
       } else if (whitelistCheck.application) {
         const app = whitelistCheck.application;
-        // Cek jika user sudah ada dengan username sama
         const existingDbUser = await prisma.user.findFirst({
           where: {
             username: { equals: app.robloxUsername, mode: "insensitive" },
@@ -123,12 +133,7 @@ export async function POST(req: Request) {
         });
 
         if (existingDbUser) {
-          user = await prisma.user.update({
-            where: { id: existingDbUser.id },
-            data: {
-              ...(discordUserId ? { discordUsername: discordUserId } : {}),
-            },
-          });
+          user = existingDbUser;
           await prisma.application.update({
             where: { id: app.id },
             data: { userId: user.id },
@@ -151,7 +156,9 @@ export async function POST(req: Request) {
             data: {
               username: app.robloxUsername,
               displayName: app.fullName || app.robloxUsername,
-              discordUsername: discordUserId,
+              // Klaim Discord disimpan di baris absensi, bukan diikat ke user
+              // sebelum kepemilikan terverifikasi.
+              discordUsername: null,
               robloxId: finalRobloxId,
               avatarUrl,
               policeGroupRank,
@@ -183,7 +190,7 @@ export async function POST(req: Request) {
           data: {
             username: robloxUsernameInput,
             displayName,
-            discordUsername: discordUserId ? discordUserId.trim() : null,
+            discordUsername: null,
             robloxId: finalRobloxId,
             avatarUrl,
             policeGroupRank,
@@ -192,6 +199,8 @@ export async function POST(req: Request) {
       }
 
       if (user) {
+        // Sinkronisasi data publik dari API Roblox (avatar/rank/displayName).
+        // Bukan data kendali penyerang; field Discord tidak disentuh.
         try {
           const summary = await getRobloxUserSummary(user.username);
           if (summary) {
@@ -303,18 +312,33 @@ export async function POST(req: Request) {
     });
 
     // Jika absensi sudah ada:
-    // Jika casis mengirimkan revisi motivasi, perbarui motivasi tanpa duplikasi
+    // Revisi motivasi HANYA untuk pemilik terverifikasi (sesi). Permintaan
+    // publik atas absensi orang lain berhenti di 409 tanpa mengubah apa pun.
     if (existing) {
+      if (!verified) {
+        return NextResponse.json(
+          {
+            ok: false,
+            message:
+              "Anda sudah melakukan absensi. Untuk mengubah motivasi atau mengambil PIN ujian, verifikasi kepemilikan akun Roblox Anda di dashboard.",
+            verificationRequired: true,
+            ownershipStatus: existing.ownershipStatus,
+          },
+          { status: 409 }
+        );
+      }
+
       if (motivationInput && existing.motivation !== motivationInput) {
         const updatedAttendance = await prisma.attendance.update({
           where: { id: existing.id },
           data: {
-            discordUserId: discordUserId.trim(),
+            discordUserId: discordClaim,
             motivation: motivationInput,
             motivationStatus: evalResult.status,
             roleEligible: evalResult.roleEligible,
             motivationReason: evalResult.reason,
             motivationAttemptCount: { increment: 1 },
+            ownershipStatus: "VERIFIED",
           },
         });
 
@@ -322,27 +346,41 @@ export async function POST(req: Request) {
           userId: user.id,
           action: "ATTENDANCE_REVISION",
           periodId: period.id,
-          detail: { discordUserId: discordUserId.trim(), motivationStatus: evalResult.status },
+          detail: { discordUserId: discordClaim, motivationStatus: evalResult.status },
         });
 
-        let token: string | null = null;
-        try {
-          if (typeof signCasisPortalSession === "function") {
-            token = await signCasisPortalSession({
-              userId: user.id,
-              robloxId: Number(user.robloxId || 0),
-            });
-          }
-        } catch {
-          // Abaikan bila mock test tidak menyediakan signCasisPortalSession
-        }
+        const finalize = await finalizeOwnershipVerification({
+          userId: user.id,
+          method: (user.verificationMethod as VerificationMethod | null) ?? "ROBLOX_OIDC",
+          periodId: period.id,
+        }).catch(() => null);
+
+        // Jalur revisi WAJIB menerbitkan role bila revisi membuat casis
+        // layak (bug P1: revisi lolos tapi role tidak pernah diberikan).
+        // ensureAkademikRole idempoten — aman walau finalize sudah jalan.
+        const ensured = await ensureAkademikRole(updatedAttendance.id).catch(() => null);
+        const roleAssigned = ensured?.roleAssigned ?? finalize?.roleAssigned ?? false;
+        const roleError = ensured?.roleError ?? finalize?.roleError ?? null;
+
+        const token = await signCasisPortalSession({
+          userId: user.id,
+          robloxId: Number(user.robloxId || 0),
+          sessionVersion: user.sessionVersion,
+        });
 
         const response = NextResponse.json({
           ok: true,
           message: evalResult.roleEligible
-            ? "Revisi motivasi berhasil! Motivasi Anda disetujui dan status Tahap Akademik telah aktif. Silakan menunggu jadwal ujian."
+            ? roleAssigned
+              ? "Revisi motivasi berhasil! Motivasi Anda disetujui, role Tahap Akademik terpasang. Ambil PIN ujian Anda dari dashboard."
+              : `Revisi motivasi berhasil dan disetujui, tetapi role Discord belum terpasang: ${roleError ?? "gagal diproses"}. Gunakan tombol "Coba berikan role lagi" di dashboard atau hubungi instruktur.`
             : "Revisi motivasi tercatat. Motivasi dinilai masih kurang oleh sistem dan dialihkan untuk peninjauan lebih lanjut oleh instruktur di Admin Panel.",
           roleEligible: evalResult.roleEligible,
+          roleAssigned,
+          roleError,
+          roleStatus: ensured?.status ?? (roleAssigned ? "assigned" : "failed"),
+          ownershipStatus: "VERIFIED",
+          verificationRequired: false,
           motivationStatus: evalResult.status,
           motivationReason: evalResult.reason,
           attendance: {
@@ -355,16 +393,7 @@ export async function POST(req: Request) {
           },
         });
 
-        if (token && response.cookies) {
-          response.cookies.set(SESSION_COOKIE, token, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === "production",
-            sameSite: "lax",
-            path: "/",
-            maxAge: 60 * 60 * 24,
-          });
-        }
-
+        attachCasisSessionCookie(response, token);
         return response;
       }
 
@@ -393,12 +422,13 @@ export async function POST(req: Request) {
           periodId: period.id,
           tahap: "AKADEMIK",
           status: "HADIR",
-          discordUserId: discordUserId.trim(),
+          discordUserId: discordClaim,
           motivation: motivationInput || null,
           motivationStatus: evalResult.status,
           roleEligible: evalResult.roleEligible,
           motivationReason: evalResult.reason,
           motivationAttemptCount: 1,
+          ownershipStatus: verified ? "VERIFIED" : "PENDING",
         },
       });
     } catch (err) {
@@ -411,59 +441,77 @@ export async function POST(req: Request) {
       throw err;
     }
 
-    let roleAssigned = false;
-    let roleError: string | null = null;
-
-    if (CONFIG.discordBotToken && CONFIG.discordGuildId) {
-      if (evalResult.roleEligible) {
-        const result = await assignDiscordRoleAndNickname(
-          discordUserId.trim(),
-          "Tahap Akademik",
-          `[CASIS] ${user.username}`
-        );
-        roleAssigned = result.ok;
-        roleError = result.ok
-          ? result.nicknameOk
-            ? null
-            : `Role berhasil, tapi nickname gagal diubah: ${result.nicknameMessage}`
-          : result.message;
-      } else {
-        roleError = "Motivasi dinilai kurang oleh sistem dan dalam peninjauan instruktur. Role Tahap Akademik akan diberikan setelah disetujui di Admin Panel.";
-      }
-    } else {
-      roleError = "DISCORD_BOT_TOKEN / DISCORD_GUILD_ID belum dikonfigurasi.";
-    }
-
     await logStudentAction({
       userId: user.id,
       action: "ATTENDANCE",
       periodId: period.id,
-      detail: { discordUserId: discordUserId.trim(), motivationStatus: evalResult.status },
+      detail: {
+        discordUserId: discordClaim,
+        motivationStatus: evalResult.status,
+        ownershipStatus: attendance.ownershipStatus,
+      },
     });
 
-    const successMessage = evalResult.roleEligible
-      ? "Absensi berhasil! Motivasi Anda disetujui dan status Tahap Akademik telah aktif. Silakan menunggu jadwal ujian yang disepakati bersama instruktur atau personel Pusdik."
-      : "Absensi berhasil dicatat! Motivasi Anda dinilai kurang oleh sistem, sehingga otomatis dialihkan untuk ditinjau lebih lanjut oleh instruktur di Admin Panel.";
-
-    let token: string | null = null;
-    try {
-      if (typeof signCasisPortalSession === "function") {
-        token = await signCasisPortalSession({
-          userId: user.id,
-          robloxId: Number(user.robloxId || 0),
-        });
-      }
-    } catch {
-      // Abaikan bila mock test tidak menyediakan signCasisPortalSession
+    if (!verified) {
+      // Jalur publik berhenti di pencatatan: tanpa sesi, PIN, atau role.
+      return NextResponse.json({
+        ok: true,
+        message: evalResult.roleEligible
+          ? `Absensi berhasil dicatat dan motivasi Anda disetujui. ${VERIFY_NEXT_STEP}`
+          : `Absensi berhasil dicatat. Motivasi Anda dinilai kurang oleh sistem dan dialihkan untuk ditinjau instruktur. ${VERIFY_NEXT_STEP}`,
+        roleAssigned: false,
+        roleError: null,
+        roleStatus: evalResult.roleEligible ? "pending_verification" : "not_eligible",
+        roleEligible: evalResult.roleEligible,
+        ownershipStatus: "PENDING",
+        verificationRequired: true,
+        motivationStatus: evalResult.status,
+        motivationReason: evalResult.reason,
+        attendance: {
+          id: attendance.id,
+          status: attendance.status,
+          motivation: attendance.motivation,
+          motivationStatus: attendance.motivationStatus,
+          roleEligible: attendance.roleEligible,
+          createdAt: attendance.createdAt.toISOString(),
+        },
+        user: {
+          id: user.id,
+          username: user.username,
+        },
+      });
     }
+
+    // Jalur terverifikasi: ikat Discord + pasang role + terbitkan sesi.
+    const finalize = await finalizeOwnershipVerification({
+      userId: user.id,
+      method: (user.verificationMethod as VerificationMethod | null) ?? "ROBLOX_OIDC",
+      periodId: period.id,
+    }).catch(() => null);
+
+    const ensured = await ensureAkademikRole(attendance.id).catch(() => null);
+    const roleAssigned = ensured?.roleAssigned ?? finalize?.roleAssigned ?? false;
+    const roleError = ensured?.roleError ?? finalize?.roleError ?? null;
+
+    const token = await signCasisPortalSession({
+      userId: user.id,
+      robloxId: Number(user.robloxId || 0),
+      sessionVersion: user.sessionVersion,
+    });
 
     const response = NextResponse.json({
       ok: true,
-      message: successMessage,
+      message: evalResult.roleEligible
+        ? roleAssigned
+          ? "Absensi berhasil! Motivasi Anda disetujui, role Tahap Akademik terpasang. Ambil PIN ujian Anda dari dashboard."
+          : `Absensi berhasil dan motivasi Anda disetujui, tetapi role Discord belum terpasang: ${roleError ?? "gagal diproses"}. Gunakan tombol "Coba berikan role lagi" di dashboard atau hubungi instruktur.`
+        : "Absensi berhasil dicatat! Motivasi Anda dinilai kurang oleh sistem, sehingga otomatis dialihkan untuk ditinjau lebih lanjut oleh instruktur di Admin Panel.",
       roleAssigned,
       roleError,
+      roleStatus: ensured?.status ?? (roleAssigned ? "assigned" : "failed"),
       roleEligible: evalResult.roleEligible,
-      examPin: evalResult.roleEligible ? generateCandidateExamPin(user.username, period.id) : null,
+      ownershipStatus: "VERIFIED",
+      verificationRequired: false,
       motivationStatus: evalResult.status,
       motivationReason: evalResult.reason,
       attendance: {
@@ -472,7 +520,6 @@ export async function POST(req: Request) {
         motivation: attendance.motivation,
         motivationStatus: attendance.motivationStatus,
         roleEligible: attendance.roleEligible,
-        examPin: evalResult.roleEligible ? generateCandidateExamPin(user.username, period.id) : null,
         createdAt: attendance.createdAt.toISOString(),
       },
       user: {
@@ -482,16 +529,7 @@ export async function POST(req: Request) {
       },
     });
 
-    if (token && response.cookies) {
-      response.cookies.set(SESSION_COOKIE, token, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        path: "/",
-        maxAge: 7 * 24 * 60 * 60,
-      });
-    }
-
+    attachCasisSessionCookie(response, token);
     return response;
   } catch (error) {
     console.error("Attendance submit error:", error);

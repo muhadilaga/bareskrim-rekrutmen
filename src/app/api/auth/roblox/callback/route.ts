@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { createTrustedSessionCookie } from "@/lib/auth";
+import { finalizeOwnershipVerification } from "@/lib/ownership";
 import {
   consumeOAuthState,
   exchangeAuthorizationCode,
@@ -130,7 +131,7 @@ export async function GET(req: Request) {
 
   // Rekonsiliasi User: sumber kebenaran = robloxId dari OIDC (bukan input browser).
   // Username bisa berubah di Roblox — sinkronkan dari klaim OIDC terbaru.
-  let user: { id: string };
+  let user: { id: string; sessionVersion: number };
   try {
     user = await prisma.user.upsert({
       where: { robloxId: identity.robloxId },
@@ -143,14 +144,21 @@ export async function GET(req: Request) {
         username: identity.username,
         displayName: identity.displayName,
       },
+      select: { id: true, sessionVersion: true },
     });
   } catch {
     // P2002 (konflik username unik) / DB error -> tolak tanpa sesi.
     return failRedirect(url, "user_reconciliation_failed", OAUTH_STATE_COOKIE);
   }
 
+  // Fase 1: OIDC adalah bukti kepemilikan — tandai terverifikasi dan
+  // terbitkan hak tertunda (status absensi VERIFIED, ikatan Discord, role).
+  await finalizeOwnershipVerification({ userId: user.id, method: "ROBLOX_OIDC" }).catch(
+    () => null
+  );
+
   // Terbitkan sesi TRUSTED v2 HANYA setelah seluruh verifikasi PASS.
-  await createTrustedSessionCookie(user.id, Number(identity.robloxId));
+  await createTrustedSessionCookie(user.id, Number(identity.robloxId), user.sessionVersion);
 
   const ok = new URL("/dashboard", url);
   const res = NextResponse.redirect(ok, 302);

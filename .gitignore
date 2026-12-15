@@ -18,9 +18,10 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# env
-.env
-.env*.local
+# env — semua file .env* diabaikan kecuali contoh placeholder
+.env*
+!.env.example
+!discord-bot/.env.example
 
 # typescript
 *.tsbuildinfo
