@@ -346,3 +346,40 @@ describe("POST /api/attendance/submit — jalur terverifikasi", () => {
     expect(String(json.message)).not.toContain("telah aktif");
   });
 });
+
+describe("POST /api/attendance/submit — ketahanan error infrastruktur", () => {
+  it("P2022 sekali di whitelist: di-retry dan absensi tetap tercatat", async () => {
+    const { Prisma } = await import("@prisma/client");
+    const { verifyCandidateWhitelist } = await import("@/lib/attendance-eval");
+    const whitelistMock = verifyCandidateWhitelist as unknown as ReturnType<typeof vi.fn>;
+    whitelistMock.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError(
+        "The column `User.ownershipVerifiedAt` does not exist in the current database.",
+        { code: "P2022", clientVersion: "5.22.0" }
+      )
+    );
+
+    const res = await POST(post(PUBLIC_BODY));
+    expect(res.status).toBe(200);
+    expect(state.attendanceCreateCalls.length).toBe(1);
+  });
+
+  it("P2022 menetap: 503 ramah tanpa kode ABS di pesan", async () => {
+    const { Prisma } = await import("@prisma/client");
+    const { verifyCandidateWhitelist } = await import("@/lib/attendance-eval");
+    const whitelistMock = verifyCandidateWhitelist as unknown as ReturnType<typeof vi.fn>;
+    const p2022 = () =>
+      new Prisma.PrismaClientKnownRequestError(
+        "The column `User.ownershipVerifiedAt` does not exist in the current database.",
+        { code: "P2022", clientVersion: "5.22.0" }
+      );
+    whitelistMock.mockRejectedValueOnce(p2022()).mockRejectedValueOnce(p2022());
+
+    const res = await POST(post(PUBLIC_BODY));
+    expect(res.status).toBe(503);
+    const json = (await res.json()) as Record<string, unknown>;
+    expect(String(json.message)).toContain("coba lagi");
+    expect(String(json.message)).not.toMatch(/ABS-[A-Z0-9]{6}/);
+    expect(state.attendanceCreateCalls.length).toBe(0);
+  });
+});
