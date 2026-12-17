@@ -26,6 +26,13 @@ const PERIOD = {
   recruitmentPeriodId: "rp-1",
 };
 
+function p2002like(code: string) {
+  return new Prisma.PrismaClientKnownRequestError("Transient DB error", {
+    code,
+    clientVersion: "test",
+  });
+}
+
 function p2002(target: string[]) {
   return new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
     code: "P2002",
@@ -230,5 +237,40 @@ describe("P2002 pada user.create jalur publik absensi", () => {
     expect(res.status).toBe(500);
     expect(json.message).toMatch(/gagal menyimpan absensi/i);
     expect(state.attendanceCreateCalls).toHaveLength(0);
+  });
+
+  it("5. 500 menyertakan errorCode + stage untuk diagnostik laporan casis", async () => {
+    state.dbUserByRobloxId = null;
+
+    const res = await route.POST(post(BODY));
+    const json = await res.json();
+
+    expect(res.status).toBe(500);
+    expect(json.errorCode).toBe("P2002");
+    expect(json.stage).toBe("resolve-user");
+  });
+
+  it("6. error DB transien (P2024) pada create absensi di-retry sekali lalu berhasil", async () => {
+    state.dbUserByRobloxId = EXISTING_USER;
+    let attempts = 0;
+    mockPrisma.attendance.create.mockImplementation(async (args: { data: Record<string, unknown> }) => {
+      attempts += 1;
+      if (attempts === 1) throw p2002like("P2024");
+      state.attendanceCreateCalls.push(args.data);
+      return {
+        id: "att-new",
+        status: "HADIR",
+        createdAt: new Date("2026-12-17T00:00:00.000Z"),
+        ...args.data,
+      };
+    });
+
+    const res = await route.POST(post(BODY));
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.ok).toBe(true);
+    expect(attempts).toBe(2);
+    expect(state.attendanceCreateCalls).toHaveLength(1);
   });
 });
