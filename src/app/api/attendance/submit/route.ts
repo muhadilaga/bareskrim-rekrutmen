@@ -12,6 +12,7 @@ import {
 import { candidateGuardErrorResponse } from "@/lib/guard-response";
 import {
   isExpectedUniqueViolation,
+  isUniqueConstraintViolation,
   type ExpectedUniqueConstraint,
 } from "@/lib/prisma-unique";
 import { evaluateMotivation, verifyCandidateWhitelist } from "@/lib/attendance-eval";
@@ -35,6 +36,49 @@ const ipLimiter = createRateLimiter({ windowMs: 60_000, max: 3 });
 
 const VERIFY_NEXT_STEP =
   "Absensi Anda tercatat. Untuk menerima PIN ujian, verifikasi kepemilikan akun Roblox Anda (tombol Verifikasi dengan Roblox atau kode bio) di dashboard.";
+
+const INACTIVE_ACCOUNT_MESSAGE =
+  "Akun Anda tidak aktif. Silakan hubungi instruktur untuk mengaktifkan kembali akun Anda.";
+
+/**
+ * Buat baris User untuk casis jalur publik, atau ambil baris yang sudah ada
+ * bila create menabrak unique `username`/`robloxId` (P2002).
+ *
+ * Tabrakan itu nyata di produksi: whitelist menyaring `deletedAt: null`
+ * sehingga User soft-deleted terlihat "belum ada", dan username Roblox yang
+ * berubah membuat robloxId lama sudah terpakai baris lain. Tanpa penanganan,
+ * P2002 naik ke catch-all dan casis menerima 500 "Gagal menyimpan absensi"
+ * padahal absensinya belum tercatat sama sekali.
+ *
+ * User yang ditemukan kembali dalam keadaan soft-deleted TIDAK dihidupkan
+ * diam-diam: kembalikan `blocked` agar route menjawab 403 yang jelas.
+ */
+async function createAttendanceUserOrFetchExisting(data: {
+  username: string;
+  displayName: string;
+  robloxId: bigint;
+  avatarUrl: string | null;
+  policeGroupRank: string;
+}): Promise<{ user: Awaited<ReturnType<typeof prisma.user.create>> } | { blocked: true }> {
+  try {
+    const user = await prisma.user.create({
+      data: { ...data, discordUsername: null },
+    });
+    return { user };
+  } catch (err) {
+    if (!isUniqueConstraintViolation(err)) throw err;
+
+    const existing =
+      data.robloxId > 0n
+        ? await prisma.user.findUnique({ where: { robloxId: data.robloxId } })
+        : await prisma.user.findFirst({
+            where: { username: { equals: data.username, mode: "insensitive" } },
+          });
+    if (!existing) throw err;
+    if (existing.deletedAt) return { blocked: true };
+    return { user: existing };
+  }
+}
 
 /**
  * POST /api/attendance/submit
@@ -133,6 +177,12 @@ export async function POST(req: Request) {
         });
 
         if (existingDbUser) {
+          if (existingDbUser.deletedAt) {
+            return NextResponse.json(
+              { ok: false, message: INACTIVE_ACCOUNT_MESSAGE },
+              { status: 403 }
+            );
+          }
           user = existingDbUser;
           await prisma.application.update({
             where: { id: app.id },
@@ -152,18 +202,22 @@ export async function POST(req: Request) {
           } catch {}
 
           const finalRobloxId = robloxId > 0 ? BigInt(robloxId) : BigInt(-Date.now());
-          user = await prisma.user.create({
-            data: {
-              username: app.robloxUsername,
-              displayName: app.fullName || app.robloxUsername,
-              // Klaim Discord disimpan di baris absensi, bukan diikat ke user
-              // sebelum kepemilikan terverifikasi.
-              discordUsername: null,
-              robloxId: finalRobloxId,
-              avatarUrl,
-              policeGroupRank,
-            },
+          const created = await createAttendanceUserOrFetchExisting({
+            username: app.robloxUsername,
+            displayName: app.fullName || app.robloxUsername,
+            // Klaim Discord disimpan di baris absensi, bukan diikat ke user
+            // sebelum kepemilikan terverifikasi.
+            robloxId: finalRobloxId,
+            avatarUrl,
+            policeGroupRank,
           });
+          if ("blocked" in created) {
+            return NextResponse.json(
+              { ok: false, message: INACTIVE_ACCOUNT_MESSAGE },
+              { status: 403 }
+            );
+          }
+          user = created.user;
           await prisma.application.update({
             where: { id: app.id },
             data: { userId: user.id },
@@ -186,16 +240,20 @@ export async function POST(req: Request) {
         } catch {}
 
         const finalRobloxId = robloxId > 0 ? BigInt(robloxId) : BigInt(-Date.now());
-        user = await prisma.user.create({
-          data: {
-            username: robloxUsernameInput,
-            displayName,
-            discordUsername: null,
-            robloxId: finalRobloxId,
-            avatarUrl,
-            policeGroupRank,
-          },
+        const created = await createAttendanceUserOrFetchExisting({
+          username: robloxUsernameInput,
+          displayName,
+          robloxId: finalRobloxId,
+          avatarUrl,
+          policeGroupRank,
         });
+        if ("blocked" in created) {
+          return NextResponse.json(
+            { ok: false, message: INACTIVE_ACCOUNT_MESSAGE },
+            { status: 403 }
+          );
+        }
+        user = created.user;
       }
 
       if (user) {
