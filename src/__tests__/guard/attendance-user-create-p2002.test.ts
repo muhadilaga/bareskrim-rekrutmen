@@ -252,6 +252,24 @@ describe("P2002 pada user.create jalur publik absensi", () => {
     expect(JSON.stringify(json)).not.toContain("robloxId");
   });
 
+  it("7. P2002 pada username dengan robloxId placeholder di baris lama: ditemukan via username, absensi tercatat", async () => {
+    // Kasus freestagstr 17 Des 19:44 WIB: baris lama username sama,
+    // robloxId placeholder negatif; pencarian robloxId tidak menemukan.
+    state.dbUserByRobloxId = null;
+    state.dbUserByUsername = { ...EXISTING_USER, username: "CasisBaru", robloxId: -12345n };
+    mockPrisma.user.create.mockImplementationOnce(async () => {
+      throw p2002(["username"]);
+    });
+
+    const res = await route.POST(post(BODY));
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.ok).toBe(true);
+    expect(state.attendanceCreateCalls).toHaveLength(1);
+    expect(state.attendanceCreateCalls[0]!.userId).toBe("user-existing");
+  });
+
   it("6. error DB transien (P2024) pada create absensi di-retry sekali lalu berhasil", async () => {
     state.dbUserByRobloxId = EXISTING_USER;
     let attempts = 0;

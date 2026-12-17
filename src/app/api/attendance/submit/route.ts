@@ -79,12 +79,21 @@ async function createAttendanceUserOrFetchExisting(data: {
   } catch (err) {
     if (!isUniqueConstraintViolation(err)) throw err;
 
-    const existing =
+    // Tabrakan bisa pada `username` ATAU `robloxId` — ambil baris lama
+    // dengan kedua kunci. Contoh nyata (17 Des 19:44 WIB, casis
+    // freestagstr): baris lama memakai username yang sama tetapi robloxId
+    // placeholder negatif (ringkasan Roblox sempat gagal saat baris itu
+    // dibuat), sehingga pencarian hanya-robloxId tidak menemukan apa pun
+    // dan P2002 tetap naik jadi 500.
+    const byRobloxId =
       data.robloxId > 0n
         ? await prisma.user.findUnique({ where: { robloxId: data.robloxId } })
-        : await prisma.user.findFirst({
-            where: { username: { equals: data.username, mode: "insensitive" } },
-          });
+        : null;
+    const existing =
+      byRobloxId ??
+      (await prisma.user.findFirst({
+        where: { username: { equals: data.username, mode: "insensitive" } },
+      }));
     if (!existing) throw err;
     if (existing.deletedAt) return { blocked: true };
     return { user: existing };
