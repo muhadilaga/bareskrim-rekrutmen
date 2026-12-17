@@ -239,15 +239,17 @@ describe("P2002 pada user.create jalur publik absensi", () => {
     expect(state.attendanceCreateCalls).toHaveLength(0);
   });
 
-  it("5. 500 menyertakan errorCode + stage untuk diagnostik laporan casis", async () => {
+  it("5. 500 menyertakan kode ref diagnostik tanpa membocorkan kode internal", async () => {
     state.dbUserByRobloxId = null;
 
     const res = await route.POST(post(BODY));
     const json = await res.json();
 
     expect(res.status).toBe(500);
-    expect(json.errorCode).toBe("P2002");
-    expect(json.stage).toBe("resolve-user");
+    expect(json.ref).toMatch(/^ABS-[A-Z0-9]{6}$/);
+    expect(json.message).toContain(json.ref);
+    expect(JSON.stringify(json)).not.toContain("P2002");
+    expect(JSON.stringify(json)).not.toContain("robloxId");
   });
 
   it("6. error DB transien (P2024) pada create absensi di-retry sekali lalu berhasil", async () => {

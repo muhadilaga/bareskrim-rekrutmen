@@ -640,16 +640,20 @@ export async function POST(req: Request) {
         : error instanceof Prisma.PrismaClientInitializationError
           ? "DB_INIT"
           : "UNKNOWN";
+    // Kode refak acak yang dicatat di log bersama stage + kode Prisma.
+    // Klien hanya menerima ref ini — detail internal (kode/constraint)
+    // tidak bocor ke respons (aturan TASK 03L.2E.4.6), tetapi laporan
+    // casis yang menyertakan ref bisa langsung ditelusuri di log Vercel.
+    const ref = `ABS-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
     console.error(
-      `Attendance submit error: stage=${stage} code=${errorCode}`,
+      `Attendance submit error: ref=${ref} stage=${stage} code=${errorCode}`,
       error
     );
     return NextResponse.json(
       {
         ok: false,
-        message: "Gagal menyimpan absensi",
-        errorCode,
-        stage,
+        message: `Gagal menyimpan absensi. Laporkan kode ${ref} ke instruktur bila masalah berlanjut.`,
+        ref,
       },
       { status: 500 }
     );
