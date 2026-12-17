@@ -239,15 +239,19 @@ describe("P2002 pada user.create jalur publik absensi", () => {
     expect(state.attendanceCreateCalls).toHaveLength(0);
   });
 
-  it("5. 500 menyertakan kode ref diagnostik tanpa membocorkan kode internal", async () => {
+  it("5. 500 tidak menampilkan kode ref di pesan casis, ref tetap ada untuk penelusuran", async () => {
     state.dbUserByRobloxId = null;
 
     const res = await route.POST(post(BODY));
     const json = await res.json();
 
     expect(res.status).toBe(500);
+    // Kontrak baru (permintaan pemilik 17 Des 2026): casis tidak melihat
+    // kode error apa pun. Ref tetap disertakan sebagai field JSON + log
+    // agar instruktur bisa menelusuri, tetapi teks pesan bersih dari kode.
     expect(json.ref).toMatch(/^ABS-[A-Z0-9]{6}$/);
-    expect(json.message).toContain(json.ref);
+    expect(json.message).not.toContain(json.ref);
+    expect(json.message).not.toMatch(/ABS-[A-Z0-9]{6}/);
     expect(JSON.stringify(json)).not.toContain("P2002");
     expect(JSON.stringify(json)).not.toContain("robloxId");
   });

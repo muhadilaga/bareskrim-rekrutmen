@@ -57,11 +57,45 @@ const INACTIVE_ACCOUNT_MESSAGE =
 /** Kode error DB transien (koneksi/pool) yang aman di-retry sekali. */
 const TRANSIENT_DB_CODES = new Set(["P1001", "P1008", "P1017", "P2024"]);
 
-function isTransientDbError(err: unknown): boolean {
-  return (
+/**
+ * P2022 (kolom tidak ditemukan) sesaat setelah perubahan skema bisa muncul
+ * dari koneksi pooler lama yang belum menyegarkan katalognya — insiden
+ * 17 Des 2026 22:59 WIB: kolom sudah ditambahkan 22:26, tetapi satu submit
+ * tetap P2022 sementara endpoint cek absensi normal. Retry sekali pada
+ * koneksi segar menyembuhkan kelas ini; bila tetap gagal, casis menerima
+ * pesan coba-lagi yang ramah, bukan kode error.
+ */
+const RETRYABLE_DB_CODES = new Set([...TRANSIENT_DB_CODES, "P2022"]);
+
+function isRetryableInfraError(err: unknown): boolean {
+  if (err instanceof Prisma.PrismaClientInitializationError) return true;
+  if (
     err instanceof Prisma.PrismaClientKnownRequestError &&
-    TRANSIENT_DB_CODES.has(err.code)
+    RETRYABLE_DB_CODES.has(err.code)
+  ) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes("Timed out fetching a new connection") ||
+    msg.includes("connection pool") ||
+    msg.includes("Can't reach database server") ||
+    msg.includes("Connection terminated unexpectedly") ||
+    msg.includes("fetch failed") ||
+    msg.includes("ECONNRESET") ||
+    msg.includes("ETIMEDOUT")
   );
+}
+
+/** Jalankan operasi baca DB; error infrastruktur yang bisa sembuh di-retry sekali. */
+async function withInfraRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isRetryableInfraError(err)) throw err;
+    await new Promise((r) => setTimeout(r, 300));
+    return fn();
+  }
 }
 
 async function createAttendanceUserOrFetchExisting(data: {
@@ -184,7 +218,9 @@ export async function POST(req: Request) {
     } else {
       stage = "whitelist";
       // Alur portal publik: catat absensi PENDING tanpa menerbitkan hak.
-      const whitelistCheck = await verifyCandidateWhitelist(robloxUsernameInput!);
+      const whitelistCheck = await withInfraRetry(() =>
+        verifyCandidateWhitelist(robloxUsernameInput!)
+      );
       if (!whitelistCheck.allowed) {
         return NextResponse.json(
           { ok: false, message: whitelistCheck.blockReason || "Akses tidak diizinkan." },
@@ -314,7 +350,8 @@ export async function POST(req: Request) {
 
       stage = "active-period";
       // Ambil periode seleksi aktif
-      const activePeriod = await prisma.examPeriod.findFirst({
+      const activePeriod = await withInfraRetry(() =>
+        prisma.examPeriod.findFirst({
         where: { isActive: true, deletedAt: null },
         select: {
           id: true,
@@ -326,7 +363,8 @@ export async function POST(req: Request) {
           examEndTime: true,
           recruitmentPeriodId: true,
         },
-      });
+        })
+      );
       if (!activePeriod) {
         return NextResponse.json(
           { ok: false, message: "Tidak ada periode seleksi yang sedang aktif." },
@@ -534,10 +572,11 @@ export async function POST(req: Request) {
           { status: 409 }
         );
       }
-      // Error DB transien (koneksi/pool): retry sekali. Bila percobaan
-      // pertama ternyata sempat menulis, retry menabrak unique yang
-      // diharapkan dan dijawab 409 — tidak ada absensi ganda.
-      if (!isTransientDbError(err)) throw err;
+      // Error infrastruktur yang bisa sembuh (koneksi/pool/skema basi
+      // pasca-DDL): retry sekali. Bila percobaan pertama ternyata sempat
+      // menulis, retry menabrak unique yang diharapkan dan dijawab 409 —
+      // tidak ada absensi ganda.
+      if (!isRetryableInfraError(err)) throw err;
       try {
         attendance = await createAttendance();
       } catch (retryErr) {
@@ -658,10 +697,27 @@ export async function POST(req: Request) {
       `Attendance submit error: ref=${ref} stage=${stage} code=${errorCode}`,
       error
     );
+    // Pesan ke casis tidak lagi memuat kode ref (permintaan pemilik
+    // 17 Des 2026: casis tidak boleh melihat kode error). Ref tetap ada
+    // di field JSON + log untuk penelusuran instruktur. Error
+    // infrastruktur yang bisa sembuh (koneksi/pool/skema basi) dijawab
+    // 503 coba-lagi, bukan 500 berkode.
+    if (isRetryableInfraError(error)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          message:
+            "Layanan absensi sedang sibuk. Silakan coba lagi dalam 1 menit.",
+          ref,
+        },
+        { status: 503 }
+      );
+    }
     return NextResponse.json(
       {
         ok: false,
-        message: `Gagal menyimpan absensi. Laporkan kode ${ref} ke instruktur bila masalah berlanjut.`,
+        message:
+          "Gagal menyimpan absensi. Silakan coba lagi; bila masih gagal, hubungi instruktur.",
         ref,
       },
       { status: 500 }
