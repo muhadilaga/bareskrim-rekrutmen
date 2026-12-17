@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logStudentAction } from "@/lib/audit";
 import { clientIp, createRateLimiter, userSubmitLimiter } from "@/lib/rate-limit";
@@ -53,6 +54,16 @@ const INACTIVE_ACCOUNT_MESSAGE =
  * User yang ditemukan kembali dalam keadaan soft-deleted TIDAK dihidupkan
  * diam-diam: kembalikan `blocked` agar route menjawab 403 yang jelas.
  */
+/** Kode error DB transien (koneksi/pool) yang aman di-retry sekali. */
+const TRANSIENT_DB_CODES = new Set(["P1001", "P1008", "P1017", "P2024"]);
+
+function isTransientDbError(err: unknown): boolean {
+  return (
+    err instanceof Prisma.PrismaClientKnownRequestError &&
+    TRANSIENT_DB_CODES.has(err.code)
+  );
+}
+
 async function createAttendanceUserOrFetchExisting(data: {
   username: string;
   displayName: string;
@@ -101,6 +112,12 @@ export async function POST(req: Request) {
     );
   }
 
+  // Penanda tahap untuk diagnostik: catch-all di bawah mencatat tahap +
+  // kode error, dan respons 500 menyertakan keduanya (aman ditampilkan —
+  // bukan data sensitif) agar laporan casis berikutnya bisa langsung
+  // ditelusuri tanpa menebak.
+  let stage = "session";
+
   try {
     const sessionUser = await getSessionUser(req);
     const body = await req.json().catch(() => ({}));
@@ -144,6 +161,7 @@ export async function POST(req: Request) {
         );
       }
 
+      stage = "candidate-guard";
       // Jalankan Candidate Guard untuk session user
       try {
         ctx = await requireCurrentCandidateEligibility(prisma, user);
@@ -155,6 +173,7 @@ export async function POST(req: Request) {
 
       period = ctx.examPeriod;
     } else {
+      stage = "whitelist";
       // Alur portal publik: catat absensi PENDING tanpa menerbitkan hak.
       const whitelistCheck = await verifyCandidateWhitelist(robloxUsernameInput!);
       if (!whitelistCheck.allowed) {
@@ -164,6 +183,7 @@ export async function POST(req: Request) {
         );
       }
 
+      stage = "resolve-user";
       // Dapatkan atau buat entitas user. Data Discord user yang SUDAH ADA
       // tidak pernah ditimpa dari jalur publik (K-1).
       if (whitelistCheck.user) {
@@ -283,6 +303,7 @@ export async function POST(req: Request) {
         );
       }
 
+      stage = "active-period";
       // Ambil periode seleksi aktif
       const activePeriod = await prisma.examPeriod.findFirst({
         where: { isActive: true, deletedAt: null },
@@ -306,6 +327,7 @@ export async function POST(req: Request) {
       period = activePeriod;
     }
 
+    stage = "ensure-application";
     // Auto-link/ensure candidate application untuk periode ini bila belum melalui candidate guard (alur publik)
     if (!ctx && user) {
       await ensureCandidateApplication(prisma, user, period.recruitmentPeriodId).catch(() => null);
@@ -318,6 +340,7 @@ export async function POST(req: Request) {
       );
     }
 
+    stage = "blacklist-verdict";
     // Guard blacklist & verdict tetap dieksekusi untuk keamanan trust boundary
     const [blacklist, verdict] = await Promise.all([
       prisma.blacklistEntry.findFirst({
@@ -350,6 +373,7 @@ export async function POST(req: Request) {
       );
     }
 
+    stage = "evaluate-motivation";
     // Evaluasi motivasi casis
     const evalResult = motivationInput
       ? evaluateMotivation(motivationInput)
@@ -359,6 +383,7 @@ export async function POST(req: Request) {
           reason: "Motivasi belum diisi. Silakan isi motivasi untuk mendapatkan Tahap Akademik.",
         };
 
+    stage = "existing-attendance";
     const existing = await prisma.attendance.findUnique({
       where: {
         userId_periodId_tahap: {
@@ -461,6 +486,7 @@ export async function POST(req: Request) {
       );
     }
 
+    stage = "pre-write-guard";
     // Jika ada context candidate guard, verifikasi ulang sebelum write
     if (ctx) {
       try {
@@ -472,9 +498,10 @@ export async function POST(req: Request) {
       }
     }
 
+    stage = "create-attendance";
     let attendance;
-    try {
-      attendance = await prisma.attendance.create({
+    const createAttendance = () =>
+      prisma.attendance.create({
         data: {
           userId: user.id,
           periodId: period.id,
@@ -489,6 +516,8 @@ export async function POST(req: Request) {
           ownershipStatus: verified ? "VERIFIED" : "PENDING",
         },
       });
+    try {
+      attendance = await createAttendance();
     } catch (err) {
       if (isExpectedUniqueViolation(err, ATTENDANCE_UNIQUE_CONFLICTS)) {
         return NextResponse.json(
@@ -496,9 +525,24 @@ export async function POST(req: Request) {
           { status: 409 }
         );
       }
-      throw err;
+      // Error DB transien (koneksi/pool): retry sekali. Bila percobaan
+      // pertama ternyata sempat menulis, retry menabrak unique yang
+      // diharapkan dan dijawab 409 — tidak ada absensi ganda.
+      if (!isTransientDbError(err)) throw err;
+      try {
+        attendance = await createAttendance();
+      } catch (retryErr) {
+        if (isExpectedUniqueViolation(retryErr, ATTENDANCE_UNIQUE_CONFLICTS)) {
+          return NextResponse.json(
+            { ok: false, message: "Anda sudah melakukan absensi" },
+            { status: 409 }
+          );
+        }
+        throw retryErr;
+      }
     }
 
+    stage = "post-create";
     await logStudentAction({
       userId: user.id,
       action: "ATTENDANCE",
@@ -590,9 +634,23 @@ export async function POST(req: Request) {
     attachCasisSessionCookie(response, token);
     return response;
   } catch (error) {
-    console.error("Attendance submit error:", error);
+    const errorCode =
+      error instanceof Prisma.PrismaClientKnownRequestError
+        ? error.code
+        : error instanceof Prisma.PrismaClientInitializationError
+          ? "DB_INIT"
+          : "UNKNOWN";
+    console.error(
+      `Attendance submit error: stage=${stage} code=${errorCode}`,
+      error
+    );
     return NextResponse.json(
-      { ok: false, message: "Gagal menyimpan absensi" },
+      {
+        ok: false,
+        message: "Gagal menyimpan absensi",
+        errorCode,
+        stage,
+      },
       { status: 500 }
     );
   }
