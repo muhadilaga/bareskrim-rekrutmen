@@ -3,10 +3,10 @@ import { getAdminKey } from "@/lib/constants";
 import { logAdminAction } from "@/lib/audit";
 import {
   SCHEMA_REPAIR_CONFIRM,
-  isRepairTokenValid,
   runSchemaRepair,
   schemaRepairReport,
 } from "@/lib/schema-repair";
+import { isRepairTokenValid } from "@/lib/repair-token";
 
 // Endpoint repair skema darurat insiden P2022 (18 Des 2026).
 // GET  = laporan drift read-only objek migrasi Desember.
@@ -17,16 +17,16 @@ import {
 
 export const dynamic = "force-dynamic";
 
-function isAuthorized(req: Request): boolean {
+async function isAuthorized(req: Request): Promise<boolean> {
   const adminKey = req.headers.get("x-admin-key");
   if (!!adminKey && adminKey === getAdminKey()) return true;
   // Alternatif satu kali: token repair agen (hash tertanam di
-  // schema-repair.ts); mati bersama endpoint pada cleanup.
+  // repair-token.ts); mati bersama endpoint pada cleanup.
   return isRepairTokenValid(req.headers.get("x-repair-token"));
 }
 
 export async function GET(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!(await isAuthorized(req))) {
     return NextResponse.json({ ok: false, message: "Unauthorized" }, { status: 401 });
   }
   try {
@@ -42,7 +42,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!(await isAuthorized(req))) {
     return NextResponse.json({ ok: false, message: "Unauthorized" }, { status: 401 });
   }
   const body = await req.json().catch(() => ({}));

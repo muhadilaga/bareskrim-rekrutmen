@@ -54,15 +54,11 @@ vi.mock("@/lib/prisma", () => ({ prisma: mockPrisma }));
 vi.mock("@/lib/constants", () => ({ getAdminKey: () => "test-admin-key" }));
 vi.mock("@/lib/audit", () => ({ logAdminAction: vi.fn(async () => undefined) }));
 // Token repair produksi tidak diketahui tes — ganti validatornya
-// dengan token tes yang diketahui, fungsi lain tetap asli.
-vi.mock("@/lib/schema-repair", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/schema-repair")>();
-  return {
-    ...actual,
-    isRepairTokenValid: (token: string | null | undefined) =>
-      token === "test-repair-token",
-  };
-});
+// dengan token tes yang diketahui.
+vi.mock("@/lib/repair-token", () => ({
+  isRepairTokenValid: async (token: string | null | undefined) =>
+    token === "test-repair-token",
+}));
 
 import {
   SCHEMA_REPAIR_CONFIRM,

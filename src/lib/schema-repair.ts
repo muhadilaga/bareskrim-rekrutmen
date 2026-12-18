@@ -24,29 +24,10 @@
 // luar daftar di bawah yang boleh ditambahkan ke modul ini.
 // ============================================================
 
-import { createHash, timingSafeEqual } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 
 /** Frasa konfirmasi wajib pada body POST — mencegah pemanggilan tak sengaja. */
 export const SCHEMA_REPAIR_CONFIRM = "REPAIR_FASE1_SCHEMA";
-
-/**
- * SHA-256 token repair satu kali (18 Des 2026): agen menjalankan
- * curl repair atas perintah user tanpa admin key user. Token
- * mentah tidak pernah masuk repo/chat/log — hanya hash ini.
- * Endpoint + hash ini dihapus pada commit cleanup sesudah
- * repair terbukti, sehingga token mati bersama endpoint-nya.
- */
-export const REPAIR_TOKEN_SHA256 =
-  "2298359e012eba0226ae6e93090ac8eb6a83c522e57435fe5f4cab47d5d5e4c4";
-
-/** True bila header x-repair-token cocok dengan hash tertanam. */
-export function isRepairTokenValid(token: string | null | undefined): boolean {
-  if (!token) return false;
-  const digest = createHash("sha256").update(token).digest();
-  const expected = Buffer.from(REPAIR_TOKEN_SHA256, "hex");
-  return digest.length === expected.length && timingSafeEqual(digest, expected);
-}
 
 /**
  * Statement DDL idempoten, satu per satu (pooler transaksi
