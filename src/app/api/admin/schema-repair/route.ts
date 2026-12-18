@@ -3,21 +3,26 @@ import { getAdminKey } from "@/lib/constants";
 import { logAdminAction } from "@/lib/audit";
 import {
   SCHEMA_REPAIR_CONFIRM,
+  isRepairTokenValid,
   runSchemaRepair,
   schemaRepairReport,
 } from "@/lib/schema-repair";
 
 // Endpoint repair skema darurat insiden P2022 (18 Des 2026).
 // GET  = laporan drift read-only objek migrasi Desember.
-// POST = jalankan DDL idempoten; wajib admin key + body
-//        { "confirm": "REPAIR_FASE1_SCHEMA" }.
+// POST = jalankan DDL idempoten; wajib admin key ATAU token
+//        repair satu kali (x-repair-token, hash tertanam),
+//        plus body { "confirm": "REPAIR_FASE1_SCHEMA" }.
 // Hapus endpoint ini setelah jalur absensi terbukti pulih.
 
 export const dynamic = "force-dynamic";
 
 function isAuthorized(req: Request): boolean {
   const adminKey = req.headers.get("x-admin-key");
-  return !!adminKey && adminKey === getAdminKey();
+  if (!!adminKey && adminKey === getAdminKey()) return true;
+  // Alternatif satu kali: token repair agen (hash tertanam di
+  // schema-repair.ts); mati bersama endpoint pada cleanup.
+  return isRepairTokenValid(req.headers.get("x-repair-token"));
 }
 
 export async function GET(req: Request) {

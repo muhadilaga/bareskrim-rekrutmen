@@ -53,6 +53,16 @@ const { state, mockPrisma } = vi.hoisted(() => {
 vi.mock("@/lib/prisma", () => ({ prisma: mockPrisma }));
 vi.mock("@/lib/constants", () => ({ getAdminKey: () => "test-admin-key" }));
 vi.mock("@/lib/audit", () => ({ logAdminAction: vi.fn(async () => undefined) }));
+// Token repair produksi tidak diketahui tes — ganti validatornya
+// dengan token tes yang diketahui, fungsi lain tetap asli.
+vi.mock("@/lib/schema-repair", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/schema-repair")>();
+  return {
+    ...actual,
+    isRepairTokenValid: (token: string | null | undefined) =>
+      token === "test-repair-token",
+  };
+});
 
 import {
   SCHEMA_REPAIR_CONFIRM,
@@ -127,5 +137,27 @@ describe("schema-repair", () => {
     const json = await res.json();
     expect(json.ok).toBe(true);
     expect(json.after.missing).toEqual([]);
+  });
+
+  it("route menerima token repair satu kali sebagai alternatif admin key", async () => {
+    const res = await POST(
+      req({ "x-repair-token": "test-repair-token" }, { confirm: SCHEMA_REPAIR_CONFIRM })
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.ok).toBe(true);
+    expect(json.after.missing).toEqual([]);
+  });
+
+  it("route menolak token repair yang salah dan token tanpa frasa konfirmasi", async () => {
+    expect(
+      (await POST(req({ "x-repair-token": "token-ngawur" }, { confirm: SCHEMA_REPAIR_CONFIRM })))
+        .status
+    ).toBe(401);
+    expect(
+      (await POST(req({ "x-repair-token": "test-repair-token" }, { confirm: "salah" }))).status
+    ).toBe(400);
+    expect((await GET(req({ "x-repair-token": "token-ngawur" }))).status).toBe(401);
+    expect(state.executed).toEqual([]);
   });
 });
