@@ -25,12 +25,6 @@ vi.mock("@/lib/constants", () => ({
   getJwtSecret: () => TEST_JWT_SECRET,
 }));
 
-// Token repair satu kali (18 Des 2026): validator diganti token tes.
-vi.mock("@/lib/repair-token", () => ({
-  isRepairTokenValid: async (token: string | null | undefined) =>
-    token === "test-repair-token",
-}));
-
 const { middleware } = await import("@/middleware");
 
 function req(pathname: string, headers: Record<string, string> = {}) {
@@ -399,40 +393,3 @@ describe("R3-S7 — gate route-level tetap ada", () => {
   });
 });
 
-// ============================================================================
-// Repair skema darurat P2022 (18 Des 2026) — token satu kali agen.
-//
-// Middleware meloloskan token valid HANYA pada path persis
-// /api/admin/schema-repair; route menegakkan ulang token + frasa
-// konfirmasi. Path lain tidak berubah perilakunya.
-// ============================================================================
-
-describe("Repair token — hanya path schema-repair persis", () => {
-  it("token valid pada /api/admin/schema-repair → lolos middleware tanpa key/cookie", async () => {
-    const res = await middleware(
-      req("/api/admin/schema-repair", { "x-repair-token": "test-repair-token" })
-    );
-    expect(res.status).toBe(200);
-    expect(await body(res)).toBeNull();
-  });
-
-  it("token salah pada schema-repair → 401 lapisan admin key", async () => {
-    const res = await middleware(
-      req("/api/admin/schema-repair", { "x-repair-token": "token-ngawur" })
-    );
-    expect(res.status).toBe(401);
-    expect((await body(res))?.message).toBe("Kunci admin salah.");
-  });
-
-  it("schema-repair tanpa token dan tanpa key → 401", async () => {
-    const res = await middleware(req("/api/admin/schema-repair"));
-    expect(res.status).toBe(401);
-  });
-
-  it("token valid TIDAK meloloskan path admin lain", async () => {
-    for (const p of ["/api/admin/users", "/api/admin/schema-repairX", "/api/admin/schema-repair/lain"]) {
-      const res = await middleware(req(p, { "x-repair-token": "test-repair-token" }));
-      expect(res.status, `token tidak boleh meloloskan: ${p}`).toBe(401);
-    }
-  });
-});
